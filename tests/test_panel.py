@@ -50,11 +50,8 @@ async def test_subscribe_and_commands(room, ws):
     assert (await ws.client.receive_json())["success"]
     data = (await ws.client.receive_json())["event"]["rooms"][0]
     assert data["title"] == "Flur" and data["mode"] == "off"
-    assert len(data["week"]) == 7 and data["week"][0]["day"] == "wed"
-    assert [(b["start"], b["end"], b["begins"]) for b in data["week"][0]["blocks"]] == [
-        (0, 420, False),
-        (420, 1440, True),
-    ]
+    (segment,) = data["segments"]
+    assert (segment["from"], segment["to"]) == ("07:00", "07:00")
     await room.set(PIR, "on")
     modes = []
     while "auto" not in modes:
@@ -116,6 +113,22 @@ async def test_room_stays_visible_after_save(room, hass_ws_client):
         if msg["type"] == "event":
             (shown,) = msg["event"]["rooms"]
             names = [segment["name"] for segment in shown["segments"]]
+
+
+async def test_segment_color(room, ws):
+    """Ein Zeitabschnitt kann eine Farbe vorgeben."""
+    await room.setup()
+    data = {**SEGMENT, "days": ["wed"], "color": [255, 0, 40], "kelvin": 2700}
+    msg = await ws("segment/save", entry_id=room.entry.entry_id, name="Kino", data=data)
+    assert msg["success"], msg
+    room.calls.clear()
+    await room.set(PIR, "on")
+    service, call = room.calls[0]
+    assert service == "turn_on" and call["rgb_color"] == [255, 0, 40]
+    assert "color_temp_kelvin" not in call
+    data["color"] = [300, 0, 0]
+    msg = await ws("segment/save", entry_id=room.entry.entry_id, name="Kino", data=data)
+    assert not msg["success"]
 
 
 async def test_copy_plan(room, ws):
@@ -212,3 +225,19 @@ async def test_four_button_switch(room, mqtt_mock, ws):
     assert (await assign("3_double", "all_off"))["success"]
     await press("3_double")
     assert not room.on()
+
+
+async def test_outside_and_gap(room, ws):
+    """Außerhalb der Einträge gilt die übrige Zeit."""
+    await room.setup()
+    entry_id = room.entry.entry_id
+    data = {**SEGMENT, "days": ["wed"], "end_type": "time", "end_time": "07:00"}
+    assert (await ws("segment/save", entry_id=entry_id, name="A", data=data))["success"]
+    assert room.entry.runtime_data.segment is None
+    assert (await ws("outside", entry_id=entry_id, value="off"))["success"]
+    await room.set(PIR, "on")
+    assert not room.on()
+    assert (await ws("outside", entry_id=entry_id, value="motion"))["success"]
+    await room.set(PIR, "off")
+    await room.set(PIR, "on")
+    assert room.pct() == 100

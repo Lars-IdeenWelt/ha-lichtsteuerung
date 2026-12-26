@@ -23,14 +23,20 @@ CONF_MANUAL_ON = "manual_on_minutes"
 CONF_MANUAL_OFF = "manual_off_minutes"
 CONF_TRANSITION = "transition"
 CONF_Z2M_TOPIC = "z2m_topic"
+# Was außerhalb aller Einträge des Zeitplans gilt
+CONF_OUTSIDE = "outside"
 
 CONF_DAYS = "days"
 CONF_START_TYPE = "start_type"
 CONF_TIME = "time"
 CONF_OFFSET = "offset"
+CONF_END_TYPE = "end_type"
+CONF_END_TIME = "end_time"
+CONF_END_OFFSET = "end_offset"
 CONF_MODE = "mode"
 CONF_BRIGHTNESS = "brightness"
 CONF_KELVIN = "kelvin"
+CONF_COLOR = "color"
 CONF_DELAY = "delay"
 
 MOTION_CLASSES = ["motion", "occupancy", "presence", "moving"]
@@ -46,6 +52,7 @@ DEFAULTS = {
     CONF_MANUAL_OFF: 30,
     CONF_TRANSITION: 0,
     CONF_Z2M_TOPIC: "zigbee2mqtt",
+    CONF_OUTSIDE: "motion",
 }
 DEFAULT_DELAY_MINUTES = 2.0
 DEFAULT_LUX = 30.0

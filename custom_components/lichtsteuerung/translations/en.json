@@ -126,7 +126,7 @@
       "step": {
         "user": {
           "title": "Neuer Zeitabschnitt",
-          "description": "Ein Abschnitt gilt, bis der nächste beginnt.",
+          "description": "Von wann bis wann gilt welche Einstellung? Überschneiden sich Einträge, gilt der später beginnende.",
           "data": {
             "name": "Name",
             "days": "Wochentage",
@@ -137,18 +137,25 @@
             "brightness": "Helligkeit",
             "kelvin": "Farbtemperatur",
             "lights": "Nur diese Lichter",
-            "delay": "Eigene Nachlaufzeit"
+            "delay": "Eigene Nachlaufzeit",
+            "color": "Farbe",
+            "end_type": "Ende",
+            "end_time": "Uhrzeit Ende",
+            "end_offset": "Versatz zur Sonne am Ende"
           },
           "data_description": {
             "time": "Gilt nur bei Beginn zur festen Uhrzeit.",
             "offset": "Gilt nur bei Sonnenauf- und -untergang. Negativ = früher.",
             "lights": "Leer = alle Lichter des Raums.",
-            "delay": "Leer = Nachlaufzeit des Raums."
+            "delay": "Leer = Nachlaufzeit des Raums.",
+            "color": "Leer = kein Farbton. Mit Farbe wird die Farbtemperatur nicht benutzt.",
+            "end_time": "Liegt sie vor dem Beginn, endet der Eintrag am nächsten Tag.",
+            "end_offset": "Gilt nur bei Sonnenauf- und -untergang. Negativ = früher."
           }
         },
         "reconfigure": {
           "title": "Zeitabschnitt ändern",
-          "description": "Ein Abschnitt gilt, bis der nächste beginnt.",
+          "description": "Von wann bis wann gilt welche Einstellung? Überschneiden sich Einträge, gilt der später beginnende.",
           "data": {
             "name": "Name",
             "days": "Wochentage",
@@ -159,13 +166,20 @@
             "brightness": "Helligkeit",
             "kelvin": "Farbtemperatur",
             "lights": "Nur diese Lichter",
-            "delay": "Eigene Nachlaufzeit"
+            "delay": "Eigene Nachlaufzeit",
+            "color": "Farbe",
+            "end_type": "Ende",
+            "end_time": "Uhrzeit Ende",
+            "end_offset": "Versatz zur Sonne am Ende"
           },
           "data_description": {
             "time": "Gilt nur bei Beginn zur festen Uhrzeit.",
             "offset": "Gilt nur bei Sonnenauf- und -untergang. Negativ = früher.",
             "lights": "Leer = alle Lichter des Raums.",
-            "delay": "Leer = Nachlaufzeit des Raums."
+            "delay": "Leer = Nachlaufzeit des Raums.",
+            "color": "Leer = kein Farbton. Mit Farbe wird die Farbtemperatur nicht benutzt.",
+            "end_time": "Liegt sie vor dem Beginn, endet der Eintrag am nächsten Tag.",
+            "end_offset": "Gilt nur bei Sonnenauf- und -untergang. Negativ = früher."
           }
         }
       },

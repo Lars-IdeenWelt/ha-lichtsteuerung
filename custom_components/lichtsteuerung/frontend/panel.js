@@ -1,20 +1,16 @@
-// Seite "Lichtsteuerung" in der Seitenleiste. Ohne Build-Schritt, nutzt die Farben des HA-Themas.
+// Seite "Lichtsteuerung" in der Seitenleiste. Ohne Build-Schritt, nutzt die Farben des HA-Designs.
+//
+// Aufbau: links die Räume, rechts der gewählte Raum mit den Reitern Licht, Zeitplan und
+// Einstellungen. Auf schmalen Bildschirmen ist der Raum eine eigene Seite (/lichtsteuerung/<id>).
 const DAYS = { mon: "Mo", tue: "Di", wed: "Mi", thu: "Do", fri: "Fr", sat: "Sa", sun: "So" };
-const WORK = ["mon", "tue", "wed", "thu", "fri"];
-const WEEKEND = ["sat", "sun"];
-const STATUS = {
-  off: "Aus",
-  auto: "An durch Automatik",
-  dim: "Geht gleich aus",
-  manual_on: "Von Hand an",
-  manual_off: "Von Hand aus",
-};
+const PRESETS = { all: Object.keys(DAYS), work: ["mon", "tue", "wed", "thu", "fri"], weekend: ["sat", "sun"] };
 const MODES = {
-  motion: ["Bewegung schaltet ein", "Normalfall"],
-  hold: ["Nur per Schalter ein", "Bewegung hält das Licht an. Gut mit Haustier"],
-  on: ["Dauerhaft an", "Zum Beispiel Außenlicht"],
-  off: ["Automatik schaltet nicht ein", "Pause"],
+  motion: "Bei Bewegung",
+  on: "Die ganze Zeit",
+  hold: "Nur per Schalter, Bewegung hält es an",
+  off: "Gar nicht, Automatik macht Pause",
 };
+const OUTSIDE = { motion: "Bei Bewegung, 100 %", off: "Automatik schaltet nichts ein" };
 const COMMANDS = {
   on: "An",
   off: "Aus",
@@ -50,8 +46,6 @@ const SETUP_URL = "/config/integrations/integration/lichtsteuerung";
 
 const esc = (v) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const clock = (min) =>
-  `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
 const num = (v) => Number(v).toLocaleString("de-DE");
 
 // Farbtemperatur als Farbe zwischen Kerzenlicht und Tageslicht
@@ -68,105 +62,215 @@ const tint = (kelvin) => {
   const t = (k - a[0]) / (b[0] - a[0]);
   return `rgb(${[1, 2, 3].map((n) => Math.round(a[n] + (b[n] - a[n]) * t)).join(",")})`;
 };
+const shade = (s) => (s.color ? `rgb(${s.color.join(",")})` : tint(s.kelvin));
 const blockStyle = (s) =>
   s.mode === "off"
     ? ""
-    : `background:color-mix(in srgb, ${tint(s.kelvin)} ${25 + s.brightness * 0.75}%, var(--night))`;
+    : `background:color-mix(in srgb, ${shade(s)} ${25 + s.brightness * 0.75}%, var(--night))`;
+const daysText = (days) =>
+  days.length === 7
+    ? "Jeden Tag"
+    : { "mon,tue,wed,thu,fri": "Mo bis Fr", "sat,sun": "Sa und So" }[Object.keys(DAYS).filter((d) => days.includes(d)).join()] ||
+      Object.keys(DAYS).filter((d) => days.includes(d)).map((d) => DAYS[d]).join(", ");
+// "18:00" oder "30 min nach Sonnenuntergang (16:24)"
+const whenText = (type, time, offset, today) => {
+  if (type === "time") return time.slice(0, 5);
+  const at = offset ? `${Math.abs(offset)} min ${offset < 0 ? "vor" : "nach"} ${START[type]}` : START[type];
+  return today ? `${at} (${today})` : at;
+};
+const spanText = (s) => {
+  const from = whenText(s.start_type, s.time, s.offset, s.from);
+  if (!s.end_type) return `Ab ${from}`;
+  const to = whenText(s.end_type, s.end_time, s.end_offset, s.to);
+  return from === to ? (s.start_type === "time" && from === "00:00" ? "Ganzer Tag" : `Ab ${from}, 24 Stunden`) : `${from} bis ${to}`;
+};
+const whiteName = (k) => (k < 2450 ? "Kerzenlicht" : k < 3350 ? "Warmweiß" : k < 5000 ? "Neutralweiß" : "Tageslicht");
+const lightText = (s) =>
+  s.mode === "off"
+    ? "Automatik macht Pause"
+    : `${s.brightness} %${s.color ? ", Farbe" : s.kelvin ? `, ${whiteName(s.kelvin)}` : ""}, ${{ motion: "bei Bewegung", on: "die ganze Zeit an", hold: "nur per Schalter" }[s.mode]}`;
+const partOfDay = (s) => {
+  if (s.start_type !== "time") return s.start_type === "sunrise" ? "Morgen" : "Abend";
+  const hour = Number(s.time.slice(0, 2));
+  return hour >= 5 && hour < 10 ? "Morgen" : hour >= 10 && hour < 17 ? "Tag" : hour >= 17 && hour < 22 ? "Abend" : "Nacht";
+};
+// Lässt der Plan an keinem Tag eine Lücke?
+const coversAll = (plan) => {
+  if (plan.some((s) => !s.end_type)) return true;
+  const minutes = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+  const free = new Set(Array.from({ length: 7 * 1440 }, (_, i) => i));
+  for (const s of plan.filter((x) => x.from && x.to)) {
+    const length = (minutes(s.to) - minutes(s.from) + 1440) % 1440 || 1440;
+    for (const d of s.days) {
+      const start = Object.keys(DAYS).indexOf(d) * 1440 + minutes(s.from);
+      for (let i = 0; i < length; i++) free.delete((start + i) % (7 * 1440));
+    }
+  }
+  return !free.size;
+};
+const overlaps = (plan) => {
+  const ranges = plan.filter((s) => s.from && s.to).map((s) => ({ days: s.days, parts: s.from < s.to ? [[s.from, s.to]] : [[s.from, "24:00"], ["00:00", s.to]] }));
+  return ranges.some((a, i) =>
+    ranges.slice(i + 1).some((b) => a.days.some((d) => b.days.includes(d)) && a.parts.some(([x, y]) => b.parts.some(([u, v]) => x < v && u < y)))
+  );
+};
+const COLOR_MODES = ["hs", "xy", "rgb", "rgbw", "rgbww"];
+const WHITES = [
+  ["Kerze", 2200],
+  ["Warm", 2700],
+  ["Neutral", 4000],
+  ["Tageslicht", 6000],
+];
+const COLORS = [
+  ["Rot", 0, 100],
+  ["Orange", 28, 100],
+  ["Gelb", 50, 90],
+  ["Grün", 120, 90],
+  ["Türkis", 175, 85],
+  ["Blau", 230, 95],
+  ["Violett", 275, 90],
+  ["Rosa", 325, 65],
+];
+const TABS = { light: "Licht", plan: "Zeitplan", settings: "Einstellungen" };
+const WIDE = window.matchMedia("(min-width: 1000px)");
+
+// Farbton und Sättigung wie in Home Assistant, bei voller Helligkeit
+const hsToRgb = ([h, s]) => {
+  const f = (n) => {
+    const k = (n + h / 60) % 6;
+    return Math.round(255 * (1 - (s / 100) * Math.max(0, Math.min(k, 4 - k, 1))));
+  };
+  return [f(5), f(3), f(1)];
+};
+const rgbToHs = ([r, g, b]) => {
+  const max = Math.max(r, g, b);
+  const d = max - Math.min(r, g, b);
+  if (!d) return [0, 0];
+  const h = max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [Math.round(h * 60), Math.round((d / max) * 100)];
+};
+// Dunkles oder helles Symbol, je nachdem was auf der Farbe besser zu sehen ist
+const ink = (color) => {
+  const [r, g, b] = (color?.match(/\d+/g) || [255, 255, 255]).map(Number);
+  return r * 0.3 + g * 0.59 + b * 0.11 < 110 ? "#fff" : "#2a2015";
+};
+const css = (rgb) => `rgb(${rgb.join(",")})`;
 
 const CSS = `
 :host { display:block; min-height:100vh; background:var(--primary-background-color); color:var(--primary-text-color);
   font-family:var(--ha-font-family-body, Roboto, sans-serif); font-size:14px; line-height:1.4;
-  --line:var(--divider-color); --soft:var(--secondary-text-color); --accent:var(--primary-color); --night:#2b3140; }
+  --line:var(--divider-color); --soft:var(--secondary-text-color); --accent:var(--primary-color); --night:#2b3140;
+  --track:color-mix(in srgb, var(--primary-text-color) 12%, transparent); }
+:host(.glass) { --line:color-mix(in srgb, var(--primary-text-color) 22%, transparent); }
 * { box-sizing:border-box; }
-header { position:sticky; top:0; z-index:2; display:flex; align-items:center; gap:8px; height:var(--header-height,56px); padding:0 12px;
+button { font:inherit; color:inherit; cursor:pointer; }
+button:disabled { cursor:default; }
+button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible, .sw input:focus-visible + i { outline:2px solid var(--accent); outline-offset:2px; }
+ha-icon { --mdc-icon-size:22px; flex:none; }
+.soft { color:var(--soft); } .active { color:var(--accent); font-weight:500; } .err { color:var(--error-color); } .err:empty { display:none; }
+.grow { flex:1; min-width:0; } [hidden] { display:none !important; }
+.sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+
+header { position:sticky; top:0; z-index:3; display:flex; align-items:center; gap:4px; height:var(--header-height,56px); padding:0 12px;
   background:var(--header-surface,var(--app-header-background-color,var(--primary-color))); color:var(--app-header-text-color,#fff); }
 header h1 { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin:0 0 0 4px; font-size:20px; font-weight:400; }
-button { font:inherit; color:inherit; cursor:pointer; }
-button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible, .sw input:focus-visible + i { outline:2px solid var(--accent); outline-offset:2px; }
-header button, header a { display:flex; align-items:center; gap:6px; min-height:40px; padding:0 12px; border:1px solid currentColor; border-radius:20px;
-  background:none; color:inherit; text-decoration:none; white-space:nowrap; }
-header button:focus-visible, header a:focus-visible { outline-color:currentColor; }
-main { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr)); gap:16px; align-items:start; max-width:1400px; margin:0 auto; padding:16px; }
-.card { background:var(--ha-card-background,var(--card-background-color)); border:1px solid var(--ha-card-border-color,var(--line));
-  border-radius:var(--ha-card-border-radius,12px); box-shadow:var(--ha-card-box-shadow,none); backdrop-filter:var(--ha-card-backdrop-filter,none); padding:16px; }
-:host(.glass) { --line:color-mix(in srgb, var(--primary-text-color) 22%, transparent); }
-:host(.glass) .card { border:1px solid color-mix(in srgb, var(--primary-text-color) 18%, transparent); }
-.head { display:flex; align-items:flex-start; gap:12px; }
-.head h2 { margin:0; font-size:18px; font-weight:500; overflow-wrap:anywhere; }
-.head > div { flex:1; min-width:0; }
-.bulb { display:grid; place-items:center; width:40px; height:40px; border-radius:50%; background:var(--secondary-background-color); color:var(--soft); }
-.lit .bulb { background:var(--glow); color:#3a2a10; }
-.soft { color:var(--soft); }
-.sw { display:flex; flex-direction:column; align-items:center; gap:2px; font-size:12px; color:var(--soft); cursor:pointer; }
+.hb { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-width:44px; min-height:44px; padding:0 10px; border:0; border-radius:22px; background:none; }
+.hb:hover { background:color-mix(in srgb, currentColor 10%, transparent); } .hb:focus-visible { outline-color:currentColor; }
+
+#app { display:grid; grid-template-columns:minmax(320px,400px) minmax(0,1fr); gap:24px; align-items:start; max-width:1280px; margin:0 auto; padding:20px; }
+#app.empty { display:block; text-align:center; padding:64px 16px; }
+#detail { position:sticky; top:calc(var(--header-height,56px) + 20px); min-width:0; }
+#rooms { display:grid; gap:10px; min-width:0; }
+.box { background:var(--ha-card-background,var(--card-background-color)); border:1px solid var(--ha-card-border-color,var(--line));
+  border-radius:var(--ha-card-border-radius,12px); box-shadow:var(--ha-card-box-shadow,none); backdrop-filter:var(--ha-card-backdrop-filter,none); }
+:host(.glass) .box { border-color:var(--line); }
+
+.room { padding:10px; }
+.room.sel { border-color:var(--accent) !important; box-shadow:inset 0 0 0 1px var(--accent); }
+.line { display:flex; align-items:center; gap:12px; }
+.pow { display:grid; place-items:center; width:44px; height:44px; flex:none; padding:0; border:0; border-radius:50%; background:var(--track); color:var(--soft); }
+.pow.on { background:var(--c); color:var(--ink); }
+.open { flex:1; min-width:0; display:flex; align-items:center; gap:8px; min-height:44px; padding:0; border:0; background:none; text-align:left; }
+.open b { display:block; font-size:16px; font-weight:500; overflow-wrap:anywhere; }
+.room .slider { margin-top:10px; }
+
+.slider { position:relative; display:block; height:40px; }
+.slider input { appearance:none; -webkit-appearance:none; display:block; width:100%; height:100%; margin:0; border-radius:10px; cursor:pointer; touch-action:pan-y;
+  background:var(--bg, linear-gradient(to right, var(--c) var(--v), var(--track) var(--v))); }
+.slider input::-webkit-slider-runnable-track { height:100%; background:none; }
+.slider input::-moz-range-track { height:100%; background:none; }
+.slider input::-webkit-slider-thumb { -webkit-appearance:none; width:10px; height:100%; border:2px solid rgba(30,30,40,.55); border-radius:6px; background:#fff; }
+.slider input::-moz-range-thumb { width:6px; height:36px; border:2px solid rgba(30,30,40,.55); border-radius:6px; background:#fff; }
+.room .slider { height:28px; }
+
+.dhead { display:flex; align-items:center; gap:14px; margin-bottom:16px; }
+.dhead .pow { width:56px; height:56px; } .dhead ha-icon { --mdc-icon-size:28px; }
+.dhead h2 { margin:0; font-size:24px; font-weight:500; line-height:1.2; overflow-wrap:anywhere; }
+.sw { display:inline-flex; align-items:center; gap:10px; min-height:44px; cursor:pointer; }
 .sw input { position:absolute; opacity:0; }
-.sw i { width:44px; height:26px; border-radius:13px; background:var(--soft); position:relative; transition:background .15s; }
+.sw i { flex:none; width:44px; height:26px; border-radius:13px; background:var(--soft); position:relative; transition:background .15s; }
 .sw i::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; transition:left .15s; }
 .sw input:checked + i { background:var(--accent); } .sw input:checked + i::after { left:21px; }
-.row { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; align-items:center; }
-.btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:40px; min-width:44px; padding:0 14px; border:1px solid var(--line);
+.tabs { display:flex; gap:4px; margin-bottom:16px; border-bottom:1px solid var(--line); }
+.tabs button { min-height:44px; padding:0 16px; border:0; border-bottom:3px solid transparent; background:none; color:var(--soft); font-weight:500; }
+.tabs button[aria-selected=true] { border-color:var(--accent); color:var(--primary-text-color); }
+#panes { display:grid; gap:12px; }
+.pad { padding:16px; } .pad h3 { margin:0 0 12px; font-size:16px; font-weight:500; }
+.lamp { padding:12px 16px; }
+.ctl { display:grid; gap:12px; margin-top:12px; }
+.cap { display:flex; justify-content:space-between; margin-bottom:6px; color:var(--soft); } .cap output { color:var(--primary-text-color); font-variant-numeric:tabular-nums; }
+.sws { display:flex; flex-wrap:wrap; gap:10px; }
+.sws button { width:40px; height:40px; padding:0; border:2px solid color-mix(in srgb, var(--primary-text-color) 25%, transparent); border-radius:50%; background:var(--c); }
+.facts { display:grid; gap:6px; } .facts div { display:flex; align-items:center; gap:8px; }
+.set { display:flex; align-items:center; gap:4px; min-height:52px; } .set + .set { border-top:1px solid var(--line); }
+.set span:first-child { flex:1; } .set output { min-width:76px; text-align:center; font-variant-numeric:tabular-nums; }
+.go { display:flex; align-items:center; gap:14px; width:100%; min-height:56px; padding:8px 0; border:0; background:none; text-align:left; }
+.go + .go { border-top:1px solid var(--line); } .go small { display:block; color:var(--soft); font-size:13px; }
+
+.row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:44px; min-width:44px; padding:0 16px; border:1px solid var(--line);
   border-radius:10px; background:none; }
-.btn:hover { background:var(--secondary-background-color); }
+.btn:hover { background:color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
 .btn.main { background:var(--accent); border-color:var(--accent); color:var(--text-primary-color,#fff); }
 .btn.danger { color:var(--error-color); }
-.grow { flex:1; }
-.light { display:flex; align-items:center; gap:8px; width:100%; min-height:40px; padding:4px 10px; border:0; border-radius:8px; background:none; text-align:left; }
-.light:hover { background:var(--secondary-background-color); }
-.light .dot { width:12px; height:12px; border-radius:50%; border:2px solid var(--soft); flex:none; }
-.light.on .dot { background:#ffbe69; border-color:#ffbe69; }
-.light span:nth-child(2) { flex:1; overflow-wrap:anywhere; }
-.lights { margin-top:8px; }
-.facts { margin-top:8px; padding-top:12px; border-top:1px solid var(--line); display:grid; gap:4px; }
-.facts div { display:flex; align-items:center; gap:8px; }
-.active { color:var(--accent); font-weight:500; }
-ha-icon { --mdc-icon-size:20px; flex:none; }
-.plan { width:100%; margin-top:12px; padding:0; border:0; background:none; text-align:left; }
-.plan .top { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; }
-.bar { position:relative; display:flex; height:28px; border-radius:6px; overflow:hidden; background:var(--secondary-background-color); }
-.bar b { display:block; height:100%; border-right:2px solid var(--ha-card-background,var(--card-background-color)); min-width:3px; }
-.bar b:last-of-type { border:0; }
-.bar b.off, .sample.off { background:repeating-linear-gradient(45deg,var(--line) 0 4px,transparent 4px 9px); }
-.now { position:absolute; top:0; bottom:0; width:3px; margin-left:-1px; background:var(--error-color); }
-.scale { display:flex; justify-content:space-between; font-size:12px; color:var(--soft); margin-top:2px; }
 .chips { display:flex; flex-wrap:wrap; gap:6px; }
-.chip { min-width:40px; min-height:36px; padding:0 10px; border:1px solid var(--line); border-radius:18px; background:none; }
+.chip { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-width:44px; min-height:40px; padding:0 12px; border:1px solid var(--line); border-radius:20px; background:none; }
+.chip i { width:14px; height:14px; border-radius:50%; background:var(--c); border:1px solid rgba(0,0,0,.25); }
 .chip[aria-pressed=true] { background:var(--accent); border-color:var(--accent); color:var(--text-primary-color,#fff); }
-.seg { display:flex; align-items:center; gap:10px; width:100%; min-height:48px; padding:6px 8px; border:0; border-radius:8px; background:none; text-align:left; }
-button.seg:hover { background:var(--secondary-background-color); }
-.seg .t { width:44px; font-variant-numeric:tabular-nums; }
+.sample.off { background:repeating-linear-gradient(45deg,var(--line) 0 4px,transparent 4px 9px); }
+.seg { display:flex; align-items:center; gap:12px; width:100%; min-height:56px; padding:6px 8px; border:0; border-radius:8px; background:none; text-align:left; }
+button.seg:hover { background:color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
 .seg .body { flex:1; min-width:0; }
-.sample { width:16px; height:32px; border-radius:4px; flex:none; }
-.step { display:flex; align-items:center; gap:4px; margin-top:8px; }
-.step span:first-child { flex:1; }
-.step output { min-width:72px; text-align:center; font-variant-numeric:tabular-nums; }
-.empty { grid-column:1/-1; text-align:center; padding:48px 16px; }
-.empty a { color:var(--accent); }
+.seg + .seg { border-top:1px solid var(--line); border-radius:0; } .seg b { font-size:16px; font-weight:500; } .seg select { margin-top:4px; max-width:100%; }
+.seg em { display:inline-block; margin-left:8px; padding:0 8px; border-radius:10px; background:var(--accent); color:var(--text-primary-color,#fff); font-size:12px; font-style:normal; }
+.whens { display:grid; gap:8px; } .when { display:grid; grid-template-columns:40px 1.2fr 1fr; gap:8px; align-items:center; } .when .lab { margin:0; } .when select, .when input { width:100%; max-width:none; min-width:0; }
+.sum { margin:0; padding:12px; border-radius:8px; background:color-mix(in srgb, var(--accent) 12%, transparent); }
+.sample { width:16px; height:48px; border-radius:4px; flex:none; }
+
 dialog { width:min(520px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); padding:0; border:0; border-radius:16px; color:var(--primary-text-color);
   background:var(--surface); overflow:auto; }
 dialog::backdrop { background:rgba(0,0,0,.5); }
 dialog form { padding:20px; display:grid; gap:16px; }
-dialog h2 { margin:0; font-size:20px; font-weight:500; }
+dialog h2 { margin:0; font-size:20px; font-weight:500; } dialog h3 { margin:12px 0 4px; font-size:16px; font-weight:500; }
 fieldset { border:0; margin:0; padding:0; min-width:0; } legend, .lab { padding:0; margin-bottom:6px; font-weight:500; }
 input[type=text], input[type=time], input[type=number] { font:inherit; width:100%; min-height:44px; padding:0 12px; border:1px solid var(--soft); border-radius:8px;
   background:transparent; color:inherit; color-scheme:light dark; }
-input[type=range] { width:100%; height:32px; accent-color:var(--accent); }
 .opt { display:flex; gap:10px; align-items:center; min-height:40px; cursor:pointer; }
-.opt input { width:20px; height:20px; margin:0; accent-color:var(--accent); flex:none; }
-details summary { cursor:pointer; min-height:32px; color:var(--soft); }
-.kind { border-top:1px solid var(--line); padding:4px 0; } .kind summary { padding:10px 0; font-weight:500; color:inherit; }
-details ul { margin:4px 0 0; padding-left:20px; color:var(--soft); columns:2; }
-@media (max-width:600px) { details ul { columns:1; } }
 .opt:has(input:disabled) { opacity:.6; cursor:default; }
+.opt input { width:20px; height:20px; margin:0; accent-color:var(--accent); flex:none; }
 .opt small { display:block; color:var(--soft); font-size:12px; }
+.foot { position:sticky; bottom:0; z-index:1; display:flex; gap:8px; padding:12px 0; margin-bottom:-20px; }
+dialog form, .foot { background:var(--surface); }
 .press { display:flex; align-items:center; gap:12px; min-height:52px; padding:4px 8px; border-radius:8px; }
 .press span { flex:1; } .press.hot { background:color-mix(in srgb, var(--accent) 18%, transparent); }
 select { font:inherit; min-height:44px; max-width:60%; padding:0 10px; border:1px solid var(--soft); border-radius:8px; color:inherit; background:var(--surface); }
-h3 { margin:12px 0 4px; font-size:16px; font-weight:500; }
-.foot { position:sticky; bottom:0; display:flex; gap:8px; padding:12px 0; margin-bottom:-20px; background:inherit; }
-dialog form, .foot { background:var(--surface); }
-.err { color:var(--error-color); } .err:empty { display:none; }
-[hidden] { display:none !important; }
+details summary { cursor:pointer; min-height:32px; color:var(--soft); }
+.kind { border-top:1px solid var(--line); padding:4px 0; } .kind summary { padding:10px 0; font-weight:500; color:inherit; }
+details ul { margin:4px 0 0; padding-left:20px; color:var(--soft); columns:2; }
 #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); padding:12px 20px; border-radius:8px; background:#323232; color:#fff; z-index:9; }
-@media (max-width:600px) { main { padding:8px; gap:8px; } header .txt { display:none; } header button, header a { padding:0 10px; } }
+@media (max-width:999px) { #app { grid-template-columns:minmax(0,1fr); max-width:640px; padding:12px; } #detail { position:static; }
+  #app.inroom #rooms, #app:not(.inroom) #detail { display:none; } .dhead h2 { font-size:20px; } }
+@media (max-width:600px) { header .txt { display:none; } details ul { columns:1; } .tabs button { flex:1; padding:0 6px; } }
 @media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
 `;
 
@@ -175,9 +279,10 @@ class LichtsteuerungPanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._rooms = null;
-    this._open = new Set();
-    this._day = {};
-    this._html = {};
+    this._tab = "light";
+    this._more = new Set();
+    this._tone = {};
+    this._hold = {};
   }
 
   set hass(hass) {
@@ -194,15 +299,28 @@ class LichtsteuerungPanel extends HTMLElement {
     if (this._menu) this._menu.narrow = value;
   }
 
+  // Home Assistant meldet hier die Adresse, dadurch funktioniert auch "Zurück" am Handy
+  set route(route) {
+    const id = decodeURIComponent((route?.path || "").replace(/^\//, ""));
+    if (id !== this._path) {
+      this._path = id;
+        if (id) window.scrollTo(0, 0);
+      this._render();
+    }
+  }
+
   connectedCallback() {
     if (!this._built) this._build();
     if (this._hass) this._start();
     this._surfaces();
     this._tick = setInterval(() => this._everySecond(), 1000);
+    this._resized = () => this._render();
+    WIDE.addEventListener("change", this._resized);
   }
 
   disconnectedCallback() {
     clearInterval(this._tick);
+    WIDE.removeEventListener("change", this._resized);
     this._stop();
   }
 
@@ -230,20 +348,36 @@ class LichtsteuerungPanel extends HTMLElement {
   _build() {
     this._built = true;
     this.shadowRoot.innerHTML = `<style>${CSS}</style>
-      <header><ha-menu-button></ha-menu-button><h1>Lichtsteuerung</h1>
-        <button data-act="all-off" aria-label="Alles aus"><ha-icon icon="mdi:lightbulb-off-outline"></ha-icon><span class="txt">Alles aus</span></button>
-        <button data-act="areas" aria-label="Räume einrichten" hidden><ha-icon icon="mdi:cog-outline"></ha-icon><span class="txt">Räume einrichten</span></button>
-      </header><main></main><dialog></dialog><div id="toast" role="status" hidden></div>`;
-    this._menu = this.shadowRoot.querySelector("ha-menu-button");
+      <header><ha-menu-button></ha-menu-button>
+        <button class="hb" data-act="back" aria-label="Zurück zu allen Räumen" hidden><ha-icon icon="mdi:arrow-left"></ha-icon></button><h1>Lichtsteuerung</h1>
+        <button class="hb" data-act="all-off" aria-label="Alles aus"><ha-icon icon="mdi:lightbulb-off-outline"></ha-icon><span class="txt">Alles aus</span></button>
+        <button class="hb" data-act="areas" aria-label="Räume einrichten" hidden><ha-icon icon="mdi:home-edit-outline"></ha-icon><span class="txt">Räume einrichten</span></button>
+      </header>
+      <div id="app"><div id="rooms"></div><div id="detail"><div id="dhead"></div><div id="tabs"></div><div id="panes"></div></div></div>
+      <dialog></dialog><div id="toast" role="status" hidden></div>`;
+    const find = (sel) => this.shadowRoot.querySelector(sel);
+    this._menu = find("ha-menu-button");
     this._menu.hass = this._hass;
     this._menu.narrow = this._narrow;
-    this._main = this.shadowRoot.querySelector("main");
-    this._dialog = this.shadowRoot.querySelector("dialog");
+    this._dialog = find("dialog");
+    this._app = find("#app");
     this.shadowRoot.addEventListener("click", (ev) => this._click(ev));
-    this._main.addEventListener("change", (ev) => {
-      const box = ev.target.closest("[data-enable]");
-      if (box) this._send("settings", { entry_id: box.dataset.enable, enabled: box.checked });
+    this._app.addEventListener("input", (ev) => this._slide(ev.target));
+    this._app.addEventListener("change", (ev) => this._changed(ev.target));
+    // Während des Ziehens darf nichts neu gezeichnet werden
+    this._app.addEventListener("pointerdown", (ev) => {
+      if (ev.target.type === "range") this._dragging = true;
     });
+    for (const type of ["pointerup", "pointercancel"]) {
+      window.addEventListener(type, () => {
+        if (!this._dragging) return;
+        // "change" kommt erst nach "pointerup"
+        setTimeout(() => {
+          this._dragging = false;
+          this._render();
+        }, 50);
+      });
+    }
   }
 
   // ------------------------------------------------------------ Hilfen
@@ -260,6 +394,13 @@ class LichtsteuerungPanel extends HTMLElement {
     return this._state(id)?.attributes.friendly_name || id;
   }
 
+  // "Flur Deckenlampe" heißt im Raum Flur nur "Deckenlampe"
+  _short(id, room) {
+    const name = this._name(id);
+    const rest = name.toLowerCase().startsWith(`${room.title.toLowerCase()} `) ? name.slice(room.title.length).trim() : "";
+    return rest ? rest[0].toUpperCase() + rest.slice(1) : name;
+  }
+
   _nowMinutes() {
     const [h, m] = new Date()
       .toLocaleTimeString("en-GB", { timeZone: this._hass.config.time_zone, hour: "2-digit", minute: "2-digit" })
@@ -273,8 +414,7 @@ class LichtsteuerungPanel extends HTMLElement {
       return true;
     } catch (err) {
       this._toast(`Hat nicht geklappt: ${err.message || err.code}`);
-      this._html = {};
-      this._render();
+      this._render(true);
       return false;
     }
   }
@@ -327,9 +467,7 @@ class LichtsteuerungPanel extends HTMLElement {
 
   _everySecond() {
     if (!this._rooms || !this._hass) return;
-    for (const el of this._main.querySelectorAll("[data-ends]")) {
-      el.textContent = this._countdown(el.dataset.ends);
-    }
+    for (const el of this._app.querySelectorAll("[data-ends]")) el.textContent = this._countdown(el.dataset.ends);
     const minute = this._nowMinutes();
     if (minute === this._minute) return;
     // Nach Mitternacht beginnt die Woche mit einem neuen Tag
@@ -347,83 +485,316 @@ class LichtsteuerungPanel extends HTMLElement {
     return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} min`;
   }
 
-  // ------------------------------------------------------------ Anzeige
+  // ------------------------------------------------------------ Lampen
 
-  _render() {
-    if (!this._built || !this._rooms || !this._hass) return;
-    this.shadowRoot.querySelector("[data-act=areas]").hidden = !this._admin;
-    if (!this._rooms.length) {
-      this._html = {};
-      this._main.innerHTML = `<div class="empty"><h2>Noch kein Raum</h2>
-        <p>Übernimm deine Räume mit Lichtern, Meldern und Tastern aus Home Assistant.</p>
-        ${this._admin ? `<button class="btn main" data-act="areas">Räume übernehmen</button>` : ""}</div>`;
-      return;
+  // Alles Wichtige zu einer Lampe. Eben Eingestelltes gilt, bis die Lampe es meldet.
+  _lamp(id) {
+    const state = this._state(id);
+    const a = state?.attributes || {};
+    const modes = a.supported_color_modes || [];
+    const held = this._hold[id]?.until > Date.now() ? this._hold[id] : {};
+    const on = held.on ?? state?.state === "on";
+    const canColor = modes.some((m) => COLOR_MODES.includes(m));
+    const hs = held.hs || (a.hs_color ? a.hs_color.map(Math.round) : null);
+    const kelvin = held.kelvin || a.color_temp_kelvin || null;
+    const colored = held.hs ? true : held.kelvin ? false : COLOR_MODES.includes(a.color_mode);
+    const rgb = held.hs ? css(hsToRgb(held.hs)) : held.kelvin ? tint(held.kelvin) : a.rgb_color ? css(a.rgb_color) : tint(kelvin);
+    return {
+      id,
+      on,
+      gone: !state || state.state === "unavailable",
+      dims: modes.some((m) => !["onoff", "unknown"].includes(m)),
+      bri: held.bri ?? (on && a.brightness ? Math.max(1, Math.round(a.brightness / 2.55)) : null),
+      canTemp: modes.includes("color_temp"),
+      min: a.min_color_temp_kelvin || 2000,
+      max: a.max_color_temp_kelvin || 6500,
+      canColor,
+      colored,
+      kelvin,
+      hs,
+      rgb,
+      effects: a.effect_list || [],
+      effect: a.effect,
+    };
+  }
+
+  // Lampen einstellen und das Ergebnis sofort zeigen
+  _apply(ids, values) {
+    const groups = new Map();
+    for (const lamp of ids.map((id) => this._lamp(id))) {
+      const data = {};
+      if (values.bri && lamp.dims) data.brightness_pct = values.bri;
+      if (values.kelvin && lamp.canTemp) data.color_temp_kelvin = Math.min(lamp.max, Math.max(lamp.min, values.kelvin));
+      if (values.hs && lamp.canColor) data.hs_color = values.hs;
+      if (values.effect && lamp.effects.includes(values.effect)) data.effect = values.effect;
+      if (lamp.gone || !Object.keys(data).length) continue;
+      const before = this._hold[lamp.id]?.until > Date.now() ? this._hold[lamp.id] : {};
+      const next = { ...before, on: true, until: Date.now() + 3000 };
+      if (data.brightness_pct) next.bri = data.brightness_pct;
+      if (data.color_temp_kelvin) Object.assign(next, { kelvin: data.color_temp_kelvin, hs: null });
+      if (data.hs_color) Object.assign(next, { hs: data.hs_color, kelvin: null });
+      this._hold[lamp.id] = next;
+      const key = JSON.stringify(data);
+      groups.set(key, [...(groups.get(key) || []), lamp.id]);
     }
-    const ids = this._rooms.map((r) => r.entry_id);
-    if ([...this._main.children].map((c) => c.dataset.room).join() !== ids.join()) {
-      this._html = {};
-      this._main.innerHTML = ids.map((id) => `<section data-room="${esc(id)}"></section>`).join("");
-    }
-    this._rooms.forEach((room, i) => {
-      const html = this._card(room);
-      if (this._html[room.entry_id] === html) return;
-      this._html[room.entry_id] = html;
-      const el = this._main.children[i];
-      const focus = el.contains(this.shadowRoot.activeElement) && this.shadowRoot.activeElement.dataset.key;
-      const lit = room.lights.some((l) => this._state(l)?.state === "on");
-      el.className = `card${lit ? " lit" : ""}`;
-      el.innerHTML = html;
-      if (focus) el.querySelector(`[data-key="${window.CSS.escape(focus)}"]`)?.focus();
+    for (const [key, entity_id] of groups) this._service("light", "turn_on", { entity_id, ...JSON.parse(key) });
+    this._render();
+    clearTimeout(this._holdTimer);
+    this._holdTimer = setTimeout(() => this._render(), 3100);
+  }
+
+  _service(domain, service, data) {
+    return this._hass.callService(domain, service, data).catch((err) => {
+      this._hold = {};
+      this._toast(`Hat nicht geklappt: ${err.message || err.code}`);
+      this._render();
     });
   }
 
-  _card(room) {
+  // Woran die gemeinsamen Regler drehen: an brennenden Lampen, sonst an allen
+  _targets(room) {
+    const lamps = room.lights.map((id) => this._lamp(id)).filter((l) => !l.gone);
+    const lit = lamps.filter((l) => l.on);
+    return lit.length ? lit : lamps;
+  }
+
+  // ------------------------------------------------------------ Anzeige
+
+  _go(url) {
+    history.pushState(null, "", url);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+  }
+
+  _room() {
+    return this._rooms.find((r) => r.entry_id === this._path) || (WIDE.matches ? this._rooms[0] : null);
+  }
+
+  // Nur ersetzen, was sich geändert hat, und den Tastaturfokus behalten
+  _patch(el, html) {
+    if (el._html === html) return;
+    el._html = html;
+    const active = this.shadowRoot.activeElement;
+    const key = el.contains(active) && active.dataset.key;
+    el.innerHTML = html;
+    if (key) el.querySelector(`[data-key="${window.CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  }
+
+  _list(el, items) {
+    const keys = items.map(([key]) => key).join("\n");
+    if (el._keys !== keys) {
+      el._keys = keys;
+      el._html = null;
+      el.replaceChildren(...items.map(() => document.createElement("section")));
+    }
+    items.forEach(([, className, html], i) => {
+      el.children[i].className = className;
+      this._patch(el.children[i], html);
+    });
+  }
+
+  _render(force) {
+    if (!this._built || !this._rooms || !this._hass || this._dragging) return;
+    const find = (sel) => this.shadowRoot.querySelector(sel);
+    find("[data-act=areas]").hidden = !this._admin;
+    const list = find("#rooms");
+    const panes = find("#panes");
+    if (force) list._keys = panes._keys = null;
+    const room = this._rooms.length ? this._room() : null;
+    const inRoom = Boolean(room) && !WIDE.matches;
+    find("[data-act=back]").hidden = !inRoom;
+    this._menu.hidden = inRoom;
+    find("[data-act=all-off]").hidden = !this._rooms.length;
+    this._app.classList.toggle("inroom", inRoom);
+    this._app.classList.toggle("empty", !this._rooms.length);
+    find("#detail").hidden = !room;
+
+    if (!this._rooms.length) {
+      this._list(list, [
+        [
+          "empty",
+          "",
+          `<h2>Noch kein Raum</h2><p>Übernimm deine Räume mit Lichtern, Meldern und Tastern aus Home Assistant.</p>
+          ${this._admin ? `<button class="btn main" data-act="areas">Räume übernehmen</button>` : ""}`,
+        ],
+      ]);
+      return;
+    }
+    this._list(
+      list,
+      this._rooms.map((r) => [r.entry_id, `box room${WIDE.matches && r === room ? " sel" : ""}`, this._tile(r)])
+    );
+    if (!room) return;
+    this._patch(find("#dhead"), this._head(room));
+    this._patch(
+      find("#tabs"),
+      `<div class="tabs" role="tablist">${Object.entries(TABS)
+        .map(([k, v]) => `<button role="tab" data-key="tab-${k}" data-tab="${k}" aria-selected="${k === this._tab}">${v}</button>`)
+        .join("")}</div>`
+    );
+    const items = { light: () => this._lightPane(room), plan: () => this._planPane(room), settings: () => this._settingsPane(room) }[this._tab]();
+    this._list(
+      panes,
+      items.map(([key, className, html]) => [`${room.entry_id} ${this._tab} ${key}`, className, html])
+    );
+  }
+
+  _status(room, lit) {
+    const ends = room.timer_ends ? `<span data-ends="${room.timer_ends}">${this._countdown(room.timer_ends)}</span>` : "";
+    if (!room.enabled) return `${lit ? "An" : "Aus"}, Automatik ausgeschaltet`;
+    if (room.mode === "manual_off") return `Von Hand aus${ends ? `, Automatik in ${ends}` : ""}`;
+    if (room.mode === "manual_on") return `Von Hand an${ends ? `, aus in ${ends}` : ""}`;
+    if (room.mode === "dim") return `Geht gleich aus${ends ? `, in ${ends}` : ""}`;
+    if (room.mode === "auto") return `Automatik${ends ? `, aus in ${ends}` : ", an"}`;
+    return lit ? "An" : "Aus";
+  }
+
+  _power(room, lamps) {
+    const lit = lamps.filter((l) => l.on);
+    return `<button class="pow${lit.length ? " on" : ""}" style="--c:${lit[0]?.rgb || "none"};--ink:${ink(lit[0]?.rgb)}" data-key="pow-${esc(room.entry_id)}" data-power="${esc(room.entry_id)}"
+      aria-pressed="${lit.length > 0}" aria-label="${esc(room.title)} ${lit.length ? "ausschalten" : "einschalten"}"><ha-icon icon="mdi:lightbulb${lit.length ? "" : "-outline"}"></ha-icon></button>`;
+  }
+
+  _tile(room) {
+    const lamps = room.lights.map((id) => this._lamp(id));
+    const lit = lamps.filter((l) => l.on);
+    const dimmable = lit.filter((l) => l.dims);
+    const moving = [...room.motion, ...room.hold_sensors].some((s) => this._state(s)?.state === "on");
+    return `<div class="line">${this._power(room, lamps)}
+      <button class="open" data-key="open-${esc(room.entry_id)}" data-open="${esc(room.entry_id)}"><span class="grow"><b>${esc(room.title)}</b><span class="soft">${
+        room.lights.length ? this._status(room, lit.length) : "Kein Licht zugeordnet"
+      }</span></span>
+      ${moving ? `<ha-icon class="active" icon="mdi:motion-sensor" title="Bewegung"></ha-icon>` : ""}<ha-icon class="soft" icon="mdi:chevron-right"></ha-icon></button></div>
+      ${dimmable.length ? this._slider("bri", `tile-${room.entry_id}`, dimmable, `Helligkeit ${room.title}`) : ""}`;
+  }
+
+  _head(room) {
+    const lamps = room.lights.map((id) => this._lamp(id));
+    return `<div class="dhead">${this._power(room, lamps)}<div class="grow"><h2>${esc(room.title)}</h2>
+      <div class="soft">${this._status(room, lamps.some((l) => l.on))}</div></div></div>`;
+  }
+
+  // ------------------------------------------------------------ Reiter Licht
+
+  _slider(kind, key, lamps, label) {
+    const first = lamps.find((l) => l.on) || lamps[0];
+    const average = (field) => {
+      const values = lamps.map((l) => l[field]).filter((v) => v !== null);
+      return values.length ? Math.round(values.reduce((x, y) => x + y, 0) / values.length) : null;
+    };
+    const [hue, sat] = lamps.find((l) => l.hs && l.colored)?.hs || [30, 80];
+    let [min, max, value, bg] = [1, 100, 0, ""];
+    if (kind === "bri") value = average("bri") ?? 1;
+    if (kind === "kelvin") {
+      [min, max] = [Math.min(...lamps.map((l) => l.min)), Math.max(...lamps.map((l) => l.max))];
+      value = average("kelvin") ?? 2700;
+      const stops = [0, 0.25, 0.5, 0.75, 1].map((t) => tint(min + (max - min) * t));
+      bg = `linear-gradient(to right, ${stops.join(",")})`;
+    }
+    if (kind === "hue") {
+      [min, max, value] = [0, 359, hue];
+      bg = "linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)";
+    }
+    if (kind === "sat") {
+      [min, value] = [0, sat];
+      bg = `linear-gradient(to right,#fff,${css(hsToRgb([hue, 100]))})`;
+    }
+    value = Math.min(max, Math.max(min, value));
+    return `<label class="slider" style="--c:${first?.rgb || "var(--accent)"};--v:${((value - min) / (max - min)) * 100}%;${bg ? `--bg:${bg}` : ""}"><span class="sr">${esc(label)}</span>
+      <input type="range" min="${min}" max="${max}" step="${kind === "kelvin" ? 50 : 1}" value="${value}" data-key="${esc(`${kind}-${key}`)}" data-kind="${kind}"
+        data-ids="${esc(lamps.map((l) => l.id).join(" "))}"></label>`;
+  }
+
+  // Regler für eine oder mehrere Lampen, nur was sie wirklich können
+  _controls(key, lamps) {
+    const dims = lamps.filter((l) => l.dims);
+    const temps = lamps.filter((l) => l.canTemp);
+    const colors = lamps.filter((l) => l.canColor);
+    const tone = temps.length && colors.length ? this._tone[key] || (colors.some((l) => l.on && l.colored) ? "color" : "white") : colors.length ? "color" : "white";
+    const ids = (list) => esc(list.map((l) => l.id).join(" "));
+    const bri = dims.map((l) => l.bri).filter(Boolean);
+    const parts = [];
+    if (dims.length) {
+      const level = bri.length ? `${Math.round(bri.reduce((a, b) => a + b, 0) / bri.length)} %` : "Aus";
+      parts.push(`<div><div class="cap"><span>Helligkeit</span><output>${level}</output></div>${this._slider("bri", key, dims, "Helligkeit")}</div>`);
+    }
+    if (temps.length && colors.length) {
+      parts.push(`<div class="chips">${[["white", "Weiß"], ["color", "Farbe"]]
+        .map(([k, v]) => `<button class="chip" data-key="tone-${k}-${esc(key)}" data-tone="${k}" data-for-key="${esc(key)}" aria-pressed="${k === tone}">${v}</button>`)
+        .join("")}</div>`);
+    }
+    if (tone === "white" && temps.length) {
+      const [min, max] = [Math.min(...temps.map((l) => l.min)), Math.max(...temps.map((l) => l.max))];
+      const now = temps.find((l) => l.on && l.kelvin && !l.colored)?.kelvin;
+      parts.push(`<div><div class="cap"><span>Weißton</span><output>${now ? `${now} K` : ""}</output></div>${this._slider("kelvin", key, temps, "Weißton")}</div>
+        <div class="chips">${WHITES.filter(([, k]) => k >= min - 200 && k <= max + 500)
+          .map(([name, k]) => `<button class="chip" data-key="w${k}-${esc(key)}" data-kelvin="${k}" data-ids="${ids(temps)}"><i style="--c:${tint(k)}"></i>${name}</button>`)
+          .join("")}</div>`);
+    }
+    if (tone === "color" && colors.length) {
+      parts.push(`<div class="sws">${(temps.length ? COLORS : [["Weiß", 0, 0], ...COLORS]).map(
+        ([name, h, s]) => `<button data-key="c${h}-${esc(key)}" data-hs="${h},${s}" data-ids="${ids(colors)}" style="--c:${css(hsToRgb([h, s]))}" aria-label="${name}" title="${name}"></button>`
+      ).join("")}</div>
+        <div><div class="cap"><span>Farbton</span></div>${this._slider("hue", key, colors, "Farbton")}</div>
+        <div><div class="cap"><span>Kräftigkeit</span><output></output></div>${this._slider("sat", key, colors, "Kräftigkeit")}</div>`);
+    }
+    if (lamps.length === 1 && key === lamps[0].id && lamps[0].effects.length) {
+      const effects = lamps[0].effects;
+      parts.push(`<label class="line"><span class="grow">Effekt</span><select data-key="fx-${esc(key)}" data-effect="${esc(lamps[0].id)}">
+        ${effects.includes(lamps[0].effect) ? "" : `<option value="">Keiner</option>`}
+        ${effects.map((e) => `<option ${e === lamps[0].effect ? "selected" : ""}>${esc(e)}</option>`).join("")}</select></label>`);
+    }
+    return parts.length ? `<div class="ctl">${parts.join("")}</div>` : "";
+  }
+
+  _lightPane(room) {
+    if (!room.lights.length) {
+      return [["none", "box pad", `<p class="soft" style="margin-top:0">Diesem Raum ist noch kein Licht zugeordnet.</p>
+        ${this._admin && room.area_id ? `<button class="btn main" data-act="pick">Licht hinzufügen</button>` : ""}`]];
+    }
+    const lamps = room.lights.map((id) => this._lamp(id));
     const segment = room.segments.find((s) => s.segment_id === room.segment_id);
-    const open = this._open.has(room.entry_id);
-    const manual = room.mode.startsWith("manual") && room.enabled;
-    const ends = room.timer_ends
-      ? `, ${room.mode === "manual_off" ? "Automatik in" : "aus in"} <span data-ends="${room.timer_ends}">${this._countdown(room.timer_ends)}</span>`
-      : "";
-    return `
-      <div class="head" style="--glow:${tint(segment?.kelvin)}">
-        <div class="bulb" style="flex:none"><ha-icon icon="mdi:lightbulb"></ha-icon></div>
-        <div><h2>${esc(room.title)}</h2><div class="soft">${STATUS[room.mode]}${ends}</div></div>
-        <label class="sw"><input type="checkbox" data-key="enable" data-enable="${esc(room.entry_id)}" ${room.enabled ? "checked" : ""}><i></i>Automatik</label>
-      </div>
-      <div class="lights">${room.lights.map((l) => this._light(l)).join("") || `<p class="soft">Kein Licht in diesem Bereich</p>`}</div>
-      <div class="row">
-        <button class="btn grow" data-key="on" data-cmd="on">An</button>
-        <button class="btn grow" data-key="off" data-cmd="off">Aus</button>
-        <button class="btn" data-key="darker" data-cmd="darker" aria-label="Dunkler"><ha-icon icon="mdi:brightness-5"></ha-icon></button>
-        <button class="btn" data-key="brighter" data-cmd="brighter" aria-label="Heller"><ha-icon icon="mdi:brightness-7"></ha-icon></button>
-      </div>
-      ${manual ? `<div class="row"><button class="btn grow" data-key="resume" data-cmd="resume"><ha-icon icon="mdi:restore"></ha-icon>Zurück zur Automatik</button></div>` : ""}
-      ${this._facts(room)}
-      <button class="plan" data-key="plan" data-act="toggle" aria-expanded="${open}">
-        <span class="top"><span>${segment ? `Jetzt <strong>${esc(segment.name)}</strong>` : "Kein Zeitplan"}${this._next(room)}</span>
-        <ha-icon icon="mdi:chevron-${open ? "up" : "down"}"></ha-icon></span>
-        ${open ? "" : this._bar(room, 0)}
-      </button>
-      ${open ? this._plan(room) : ""}`;
+    const panes = [];
+    // Gemeinsame Regler lohnen erst ab zwei einstellbaren Lampen
+    if (lamps.filter((l) => l.dims).length > 1) {
+      const targets = this._targets(room);
+      const lit = lamps.filter((l) => l.on).length;
+      const controls = this._controls(`all-${room.entry_id}`, targets);
+      if (controls) panes.push(["all", "box pad", `<div class="line"><b class="grow" style="font-size:16px;font-weight:500">${lit && lit < lamps.length ? `${lit} von ${lamps.length} Lampen` : "Alle Lampen"}</b></div>${controls}`]);
+    }
+    for (const lamp of lamps) {
+      const open = lamps.length === 1 || this._more.has(lamp.id);
+      const rich = lamp.canTemp || lamp.canColor || lamp.effects.length;
+      const text = lamp.gone ? "Nicht erreichbar" : lamp.on ? (lamp.bri ? `${lamp.bri} %` : "An") : "Aus";
+      panes.push([
+        lamp.id,
+        "box lamp",
+        `<div class="line"><button class="pow${lamp.on ? " on" : ""}" style="--c:${lamp.rgb};--ink:${ink(lamp.rgb)}" data-key="lamp-${esc(lamp.id)}" data-light="${esc(lamp.id)}" aria-pressed="${lamp.on}"
+            aria-label="${esc(this._name(lamp.id))} ${lamp.on ? "ausschalten" : "einschalten"}" ${lamp.gone ? "disabled" : ""}><ha-icon icon="mdi:${lamp.id.startsWith("switch.") ? "power-socket-de" : lamp.on ? "lightbulb" : "lightbulb-outline"}"></ha-icon></button>
+          <span class="grow"><b style="display:block;font-weight:500;overflow-wrap:anywhere">${esc(this._short(lamp.id, room))}</b><span class="soft">${text}</span></span>
+          ${rich && lamps.length > 1 && !lamp.gone ? `<button class="btn" data-key="more-${esc(lamp.id)}" data-more="${esc(lamp.id)}" aria-expanded="${open}" aria-label="Farbe und mehr für ${esc(this._name(lamp.id))}"><ha-icon icon="mdi:${open ? "chevron-up" : "palette-outline"}"></ha-icon></button>` : ""}</div>
+        ${lamp.gone ? "" : open ? this._controls(lamp.id, [lamp]) : lamp.dims && lamp.on ? `<div class="ctl">${this._slider("bri", lamp.id, [lamp], `Helligkeit ${this._name(lamp.id)}`)}</div>` : ""}`,
+      ]);
+    }
+    const manual = room.enabled && room.mode.startsWith("manual");
+    const keep = this._admin && segment && segment.mode !== "off" && lamps.some((l) => l.on && l.dims);
+    const facts = this._facts(room);
+    panes.push([
+      "auto",
+      "box pad",
+      `<div class="line"><div class="grow"><b style="font-size:16px;font-weight:500">Automatik</b><div class="soft">${segment ? `Jetzt ${esc(segment.name)}${this._next(room)}` : room.segments.length ? `Gerade nichts geplant${this._next(room)}` : "Ohne Zeitplan"}</div></div>
+        <label class="sw"><input type="checkbox" data-key="enable" data-enable="${esc(room.entry_id)}" ${room.enabled ? "checked" : ""}><i></i><span class="sr">Automatik</span></label></div>
+      ${facts ? `<div class="facts" style="margin-top:12px">${facts}</div>` : ""}
+      ${manual || keep ? `<div class="row" style="margin-top:16px">
+        ${manual ? `<button class="btn" data-key="resume" data-act="resume"><ha-icon icon="mdi:restore"></ha-icon>Zurück zur Automatik</button>` : ""}
+        ${keep ? `<button class="btn" data-key="keep" data-act="keep"><ha-icon icon="mdi:calendar-check"></ha-icon>Licht so für „${esc(segment.name)}“ merken</button>` : ""}</div>` : ""}`,
+    ]);
+    return panes;
   }
 
   _next(room) {
     if (!room.next) return "";
-    const time = new Date(room.next.start).toLocaleTimeString("de-DE", {
-      timeZone: this._hass.config.time_zone,
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    return `<span class="soft">, ab ${time} ${esc(room.next.name)}</span>`;
-  }
-
-  _light(id) {
-    const state = this._state(id);
-    const on = state?.state === "on";
-    const gone = !state || state.state === "unavailable";
-    const level = on && state.attributes.brightness ? `${Math.max(1, Math.round(state.attributes.brightness / 2.55))} %` : on ? "An" : "Aus";
-    return `<button class="light${on ? " on" : ""}" data-key="${esc(id)}" data-light="${esc(id)}" aria-pressed="${on}" ${gone ? "disabled" : ""}>
-      <span class="dot"></span><span>${esc(this._name(id))}</span><span class="soft">${gone ? "Nicht erreichbar" : level}</span></button>`;
+    const time = new Date(room.next.start).toLocaleTimeString("de-DE", { timeZone: this._hass.config.time_zone, hour: "2-digit", minute: "2-digit" });
+    return `, ab ${time} ${esc(room.next.name || "übrige Zeit")}`;
   }
 
   _facts(room) {
@@ -434,11 +805,11 @@ class LichtsteuerungPanel extends HTMLElement {
       const gone = sensors.filter((s) => !this._state(s) || this._state(s).state === "unavailable");
       rows.push(
         active.length
-          ? `<div class="active"><ha-icon icon="mdi:motion-sensor"></ha-icon>Bewegung: ${esc(active.map((s) => this._name(s)).join(", "))}</div>`
+          ? `<div class="active"><ha-icon icon="mdi:motion-sensor"></ha-icon>Bewegung: ${esc(active.map((s) => this._short(s, room)).join(", "))}</div>`
           : `<div class="soft"><ha-icon icon="mdi:motion-sensor-off"></ha-icon>Keine Bewegung</div>`
       );
       if (gone.length)
-        rows.push(`<div class="err"><ha-icon icon="mdi:alert-outline"></ha-icon>Nicht erreichbar: ${esc(gone.map((s) => this._name(s)).join(", "))}</div>`);
+        rows.push(`<div class="err"><ha-icon icon="mdi:alert-outline"></ha-icon>Nicht erreichbar: ${esc(gone.map((s) => this._short(s, room)).join(", "))}</div>`);
     }
     if (room.lux_sensor) {
       const lux = parseFloat(this._state(room.lux_sensor)?.state);
@@ -448,97 +819,164 @@ class LichtsteuerungPanel extends HTMLElement {
         }</div>`
       );
     }
-    return rows.length ? `<div class="facts">${rows.join("")}</div>` : `<div class="facts"></div>`;
+    return rows.join("");
   }
 
-  _bar(room, day) {
-    const byId = Object.fromEntries(room.segments.map((s) => [s.segment_id, s]));
-    const blocks = room.week[day].blocks
-      .filter((b) => byId[b.segment_id])
-      .map((b) => {
-        const s = byId[b.segment_id];
-        return `<b class="${s.mode === "off" ? "off" : ""}" title="${clock(b.start)} ${esc(s.name)}" style="width:${((b.end - b.start) / 1440) * 100}%;${blockStyle(s)}"></b>`;
-      })
-      .join("");
-    const now = day === 0 ? `<span class="now" style="left:${(this._nowMinutes() / 1440) * 100}%"></span>` : "";
-    return `<span class="bar" aria-hidden="true">${blocks}${now}</span>
-      <span class="scale" aria-hidden="true"><span>0</span><span>6</span><span>12</span><span>18</span><span>24 Uhr</span></span>`;
+  // Aktuelles Licht in den laufenden Zeitabschnitt übernehmen
+  async _keep(room) {
+    const segment = room.segments.find((s) => s.segment_id === room.segment_id);
+    const lit = this._targets(room).filter((l) => l.on && l.dims);
+    if (!segment || !lit.length) return;
+    const { segment_id, name, from: _from, to: _to, ...data } = segment;
+    const levels = lit.map((l) => l.bri || 100);
+    data.brightness = Math.round(levels.reduce((a, b) => a + b, 0) / levels.length);
+    const colored = lit.find((l) => l.colored && l.hs);
+    const white = lit.find((l) => !l.colored && l.kelvin);
+    delete data.color;
+    if (colored) data.color = hsToRgb(colored.hs);
+    if (colored || white) delete data.kelvin;
+    if (!colored && white) data.kelvin = Math.min(6500, Math.max(1800, white.kelvin));
+    if (await this._send("segment/save", { entry_id: room.entry_id, segment_id, name, data })) {
+      this._toast(`„${name}“ gemerkt: ${data.brightness} %${data.color ? ", Farbe" : data.kelvin ? `, ${data.kelvin} K` : ""}`);
+    }
   }
 
-  _plan(room) {
-    const day = this._day[room.entry_id] || 0;
-    const byId = Object.fromEntries(room.segments.map((s) => [s.segment_id, s]));
+  // ------------------------------------------------------------ Reiter Zeitplan
+
+  // Eine Zeile je Eintrag: von, bis, Einstellung
+  _planPane(room) {
     const tag = this._admin ? "button" : "div";
-    const rows = room.week[day].blocks
-      .filter((b) => byId[b.segment_id])
-      .map((b) => {
-        const s = byId[b.segment_id];
-        const facts = s.mode === "off" ? MODES.off[0] : `${s.brightness} %${s.kelvin ? `, ${s.kelvin} K` : ""}, ${MODES[s.mode][0]}`;
-        return `<${tag} class="seg" data-key="seg-${esc(b.segment_id)}-${b.start}" data-edit="${esc(b.segment_id)}">
-          <span class="t">${b.begins ? clock(b.start) : "bis"}${b.begins ? "" : `<br>${clock(b.end)}`}</span>
+    const plan = [...room.segments].sort((a, b) => (a.from || "").localeCompare(b.from || ""));
+    const rows = plan
+      .map((s) => {
+        const now = room.enabled && s.segment_id === room.segment_id;
+        return `<${tag} class="seg" data-key="seg-${esc(s.segment_id)}" data-edit="${esc(s.segment_id)}">
           <span class="sample${s.mode === "off" ? " off" : ""}" style="${blockStyle(s)}"></span>
-          <span class="body"><strong>${esc(s.name)}</strong><br><span class="soft">${facts}</span></span>
-          ${this._admin ? `<ha-icon class="soft" icon="mdi:pencil-outline"></ha-icon>` : ""}</${tag}>`;
+          <span class="body"><b>${esc(spanText(s))}</b>${now ? `<em>Jetzt</em>` : ""}<br>${esc(lightText(s))}<br>
+          <span class="soft">${esc(s.name)}, ${daysText(s.days)}</span></span>
+          ${this._admin ? `<ha-icon class="soft" icon="mdi:chevron-right"></ha-icon>` : ""}</${tag}>`;
       })
       .join("");
-    const shown = new Set(room.week.flatMap((d) => d.blocks.map((b) => b.segment_id)));
-    const lost = room.segments.filter((s) => !shown.has(s.segment_id));
+    const motion = room.motion.length > 0;
+    const rest = OUTSIDE[motion ? room.outside : "off"];
+    const other = !plan.length || coversAll(plan)
+      ? ""
+      : `<div class="seg rest"><span class="sample off"></span><span class="body"><b>Übrige Zeit</b><br>${
+          this._admin && motion
+            ? `<select data-key="outside" data-outside aria-label="Übrige Zeit">${Object.entries(OUTSIDE)
+                .map(([k, v]) => `<option value="${k}" ${k === room.outside ? "selected" : ""}>${v}</option>`)
+                .join("")}</select>`
+            : rest
+        }</span></div>`;
+    return [
+      [
+        "plan",
+        "box pad",
+        `${rows || `<p style="margin:0 0 12px">Noch nichts geplant. ${motion ? "Bewegung schaltet das Licht immer mit 100 % ein." : "Das Licht wird nur von Hand geschaltet."}</p>`}${other}
+        ${overlaps(plan) ? `<p class="soft" style="margin:12px 0 0">Einige Zeiten überschneiden sich. Dann gilt, was später beginnt.</p>` : ""}
+        ${this._admin ? `<div class="row" style="margin-top:16px"><button class="btn main" data-key="add" data-act="add"><ha-icon icon="mdi:plus"></ha-icon>Zeit hinzufügen</button>
+          ${this._rooms.length > 1 && plan.length ? `<button class="btn" data-key="copy" data-act="copy"><ha-icon icon="mdi:content-copy"></ha-icon>Auf andere Räume übertragen</button>` : ""}</div>` : ""}`,
+      ],
+    ];
+  }
+
+  // ------------------------------------------------------------ Reiter Einstellungen
+
+  _settingsPane(room) {
     const step = (label, key, value, unit) =>
-      `<div class="step"><span>${label}</span>
-        <button class="btn" data-key="${key}-" data-step="${key}" data-dir="-1" aria-label="${label} verringern">−</button>
-        <output>${num(value)} ${unit}</output>
-        <button class="btn" data-key="${key}+" data-step="${key}" data-dir="1" aria-label="${label} erhöhen">+</button></div>`;
-    return `
-      <div class="chips" style="margin-bottom:10px">${room.week
-        .map((d, i) => `<button class="chip" data-key="day${i}" data-day="${i}" aria-pressed="${i === day}">${i === 0 ? "Heute" : DAYS[d.day]}</button>`)
-        .join("")}</div>
-      ${this._bar(room, day)}
-      <div style="margin-top:8px">${rows || `<p class="soft">Ohne Zeitplan schaltet Bewegung immer auf 100 %.</p>`}
-      ${lost
-        .map((s) => `<${tag} class="seg" data-key="seg-${esc(s.segment_id)}" data-edit="${esc(s.segment_id)}"><span class="body"><strong>${esc(s.name)}</strong><br>
-          <span class="soft">Kommt nie dran, weil gleichzeitig ein anderer Abschnitt beginnt</span></span></${tag}>`)
-        .join("")}</div>
-      ${this._admin ? `<div class="row"><button class="btn grow" data-key="add" data-act="add"><ha-icon icon="mdi:plus"></ha-icon>Zeitabschnitt</button>
-        ${this._rooms.length > 1 && room.segments.length ? `<button class="btn grow" data-key="copy" data-act="copy"><ha-icon icon="mdi:content-copy"></ha-icon>Plan übertragen</button>` : ""}</div>` : ""}
-      ${this._admin ? `<div class="row">${room.switches.length ? `<button class="btn grow" data-key="buttons" data-act="buttons"><ha-icon icon="mdi:gesture-tap-button"></ha-icon>Tasten belegen</button>` : ""}
-        ${room.area_id ? `<button class="btn grow" data-key="devices" data-act="devices"><ha-icon icon="mdi:devices"></ha-icon>Geräte</button>` : ""}</div>` : ""}
-      ${room.delay === null ? "" : step("Nachlaufzeit", "delay", room.delay, "min")}
-      ${room.lux_threshold === null ? "" : step("Ein unter", "lux_threshold", room.lux_threshold, "lx")}`;
+      `<div class="set"><span>${label}</span><button class="btn" data-key="${key}-" data-step="${key}" data-dir="-1" aria-label="${label} verringern">−</button>
+        <output>${num(value)} ${unit}</output><button class="btn" data-key="${key}+" data-step="${key}" data-dir="1" aria-label="${label} erhöhen">+</button></div>`;
+    const go = (act, icon, title, text) =>
+      `<button class="go" data-key="${act}" data-act="${act}"><ha-icon icon="${icon}"></ha-icon><span class="grow">${title}<small>${text}</small></span><ha-icon class="soft" icon="mdi:chevron-right"></ha-icon></button>`;
+    const steps = [
+      room.delay === null ? "" : step("Licht aus nach letzter Bewegung", "delay", room.delay, "min"),
+      room.lux_threshold === null ? "" : step("Nur einschalten unter", "lux_threshold", room.lux_threshold, "lx"),
+    ].join("");
+    const links = this._admin
+      ? [
+          room.area_id ? go("devices", "mdi:devices", "Geräte", "Lichter, Melder und Taster in diesem Raum") : "",
+          room.switches.length ? go("buttons", "mdi:gesture-tap-button", "Tasten belegen", esc(room.switches.map((s) => s.name).join(", "))) : "",
+          go("setup", "mdi:cog-outline", "Weitere Einstellungen", "Haustier-Filter, Personen, Handbetrieb, Raum löschen"),
+        ].join("")
+      : "";
+    const panes = [];
+    if (steps) panes.push(["steps", "box pad", steps]);
+    if (links) panes.push(["links", "box pad", links]);
+    if (!panes.length) panes.push(["none", "box pad", `<p class="soft" style="margin:0">Hier kann nur ein Administrator etwas ändern.</p>`]);
+    return panes;
   }
 
   // ------------------------------------------------------------ Bedienung
 
+  // Beim Ziehen nur die Anzeige am Regler mitführen
+  _slide(input) {
+    if (input.type !== "range") return;
+    const [min, max, value] = [input.min, input.max, input.value].map(Number);
+    input.parentElement.style.setProperty("--v", `${((value - min) / (max - min)) * 100}%`);
+    const output = input.closest("div")?.querySelector(".cap output");
+    if (output) output.textContent = input.dataset.kind === "kelvin" ? `${value} K` : input.dataset.kind === "hue" ? "" : `${value} %`;
+  }
+
+  _changed(input) {
+    if (input.dataset.enable) {
+      this._send("settings", { entry_id: input.dataset.enable, enabled: input.checked });
+    } else if ("outside" in input.dataset) {
+      this._send("outside", { entry_id: this._room().entry_id, value: input.value });
+    } else if (input.dataset.effect) {
+      if (input.value) this._apply([input.dataset.effect], { effect: input.value });
+    } else if (input.type === "range") {
+      this._dragging = false;
+      const ids = input.dataset.ids.split(" ");
+      const value = Number(input.value);
+      const { kind } = input.dataset;
+      if (kind === "bri" || kind === "kelvin") return this._apply(ids, { [kind]: value });
+      const box = input.closest(".ctl");
+      const [hue, sat] = ["hue", "sat"].map((k) => Number(box.querySelector(`[data-kind=${k}]`).value));
+      this._apply(ids, { hs: [hue, sat] });
+    }
+  }
+
   _click(ev) {
     const hit = (sel) => ev.target.closest(sel);
+    if (hit("dialog")) return;
     const act = hit("[data-act]")?.dataset.act;
-    if (act === "areas") {
-      this._areas();
-      return;
-    }
-    if (act === "all-off") {
-      this._send("command", { command: "off" }).then((ok) => ok && this._toast("Alle Räume sind aus"));
-      return;
-    }
-    const room = this._rooms?.find((r) => r.entry_id === hit("[data-room]")?.dataset.room);
-    if (!room) return;
-    const entry_id = room.entry_id;
     let el;
-    if ((el = hit("[data-cmd]"))) this._send("command", { entry_id, command: el.dataset.cmd });
-    else if ((el = hit("[data-light]"))) {
-      this._hass.callService("homeassistant", "toggle", { entity_id: el.dataset.light });
-    } else if ((el = hit("[data-step]"))) this._step(room, el.dataset.step, Number(el.dataset.dir));
-    else if ((el = hit("[data-day]"))) {
-      this._day[entry_id] = Number(el.dataset.day);
+    if (act === "areas") return void this._areas();
+    if (act === "back") return void this._go("/lichtsteuerung");
+    if (act === "all-off") return void this._send("command", { command: "off" }).then((ok) => ok && this._toast("Alle Räume sind aus"));
+    if (!this._rooms) return;
+    if ((el = hit("[data-open]"))) return void this._go(`/lichtsteuerung/${el.dataset.open}`);
+    if ((el = hit("[data-power]"))) {
+      this._hold = {};
+      return void this._send("command", { entry_id: el.dataset.power, command: el.getAttribute("aria-pressed") === "true" ? "off" : "on" });
+    }
+    const room = this._room();
+    if (!room) return;
+    const ids = (node) => node.dataset.ids.split(" ");
+    if ((el = hit("[data-light]"))) {
+      delete this._hold[el.dataset.light];
+      this._service("homeassistant", el.getAttribute("aria-pressed") === "true" ? "turn_off" : "turn_on", { entity_id: el.dataset.light });
+    } else if ((el = hit("[data-kelvin]"))) this._apply(ids(el), { kelvin: Number(el.dataset.kelvin) });
+    else if ((el = hit("[data-hs]"))) this._apply(ids(el), { hs: el.dataset.hs.split(",").map(Number) });
+    else if ((el = hit("[data-tone]"))) {
+      this._tone[el.dataset.forKey] = el.dataset.tone;
       this._render();
-    } else if ((el = hit("button[data-edit]"))) this._edit(room, room.segments.find((s) => s.segment_id === el.dataset.edit));
+    } else if ((el = hit("[data-more]"))) {
+      if (!this._more.delete(el.dataset.more)) this._more.add(el.dataset.more);
+      this._render();
+    } else if ((el = hit("[data-tab]"))) {
+      this._tab = el.dataset.tab;
+      this._render();
+    } else if ((el = hit("[data-step]"))) this._step(room, el.dataset.step, Number(el.dataset.dir));
+    else if ((el = hit("button[data-edit]"))) this._edit(room, room.segments.find((s) => s.segment_id === el.dataset.edit));
+    else if (act === "resume") this._send("command", { entry_id: room.entry_id, command: "resume" });
+    else if (act === "keep") this._keep(room);
     else if (act === "add") this._edit(room, null);
     else if (act === "copy") this._copy(room);
     else if (act === "buttons") this._buttons(room);
     else if (act === "devices") this._devices(room);
-    else if (act === "toggle") {
-      if (!this._open.delete(entry_id)) this._open.add(entry_id);
-      this._render();
-    }
+    else if (act === "pick") this._pick(room);
+    else if (act === "setup") this._go(SETUP_URL);
   }
 
   _step(room, key, dir) {
@@ -568,88 +1006,140 @@ class LichtsteuerungPanel extends HTMLElement {
     return form;
   }
 
+  // Vorschlag für einen neuen Eintrag: die erste Lücke, sonst der Abend
+  _free(room) {
+    const spans = room.segments.filter((s) => s.from && s.to).sort((a, b) => a.from.localeCompare(b.from));
+    const covered = (time) => spans.some((s) => (s.from < s.to ? time >= s.from && time < s.to : time >= s.from || time < s.to));
+    const last = spans.find((s) => !covered(s.to));
+    if (!last) return ["18:00", "22:00"];
+    const next = spans.find((s) => s.from > last.to) || spans[0];
+    return [last.to, next.from];
+  }
+
   _edit(room, segment) {
-    const s = segment || { name: "", days: Object.keys(DAYS), start_type: "time", time: "07:00:00", offset: 0, mode: "motion", brightness: 100, kelvin: 3000 };
+    const [from, to] = this._free(room);
+    const s = segment || {
+      name: "", days: Object.keys(DAYS), start_type: "time", time: from, offset: 0, end_type: "time", end_time: to, end_offset: 0,
+      mode: room.motion.length ? "motion" : "on", brightness: 100, kelvin: 2700,
+    };
     const days = new Set(s.days);
+    const preset = () => Object.keys(PRESETS).find((k) => daysText(PRESETS[k]) === daysText([...days])) || "own";
+    let chosenDays = preset();
+    const hs = s.color ? rgbToHs(s.color) : [30, 80];
+    let tone = s.color ? "color" : s.kelvin ? "white" : "none";
+    const lamps = room.lights.map((id) => this._lamp(id));
+    const tones = [["none", "Nicht ändern"], ["white", "Weißton"], ["color", "Farbe"]].filter(
+      ([k]) => k === "none" || k === tone || lamps.some((l) => l.gone || (k === "white" ? l.canTemp : l.canColor))
+    );
+    if (!segment && !tones.some(([k]) => k === "white")) tone = "none";
+    const when = (label, prefix, type, time, offset) => {
+      const steps = [...new Set([-120, -90, -60, -45, -30, -15, 0, 15, 30, 45, 60, 90, 120, offset])].sort((a, b) => a - b);
+      const kinds = type ? START : { next: "Nächster Eintrag", ...START };
+      return `<div class="when"><span class="lab">${label}</span>
+        <select name="${prefix}type" aria-label="${label}">${Object.entries(kinds).map(([k, v]) => `<option value="${k}" ${k === (type || "next") ? "selected" : ""}>${v}</option>`).join("")}</select>
+        <input type="time" name="${prefix}time" value="${esc(time.slice(0, 5))}" aria-label="${label} Uhrzeit">
+        <select name="${prefix}offset" aria-label="${label} Versatz">${steps.map((m) => `<option value="${m}" ${m === offset ? "selected" : ""}>${m ? `${Math.abs(m)} min ${m < 0 ? "vorher" : "später"}` : "genau dann"}</option>`).join("")}</select></div>`;
+    };
+    const picked = s.lights?.length ? s.lights : room.lights;
     const form = this._show(
-      `<h2>${segment ? "Zeitabschnitt ändern" : "Neuer Zeitabschnitt"}</h2>
-      <label><div class="lab">Name</div><input type="text" name="name" maxlength="50" value="${esc(s.name)}" placeholder="z. B. Morgen"></label>
-      <fieldset><legend>Wochentage</legend><div class="chips">
-        ${Object.entries(DAYS).map(([k, v]) => `<button type="button" class="chip" data-d="${k}">${v}</button>`).join("")}</div>
-        <div class="chips" style="margin-top:8px"><button type="button" class="chip" data-set="all">Jeden Tag</button>
-        <button type="button" class="chip" data-set="work">Mo bis Fr</button><button type="button" class="chip" data-set="weekend">Sa und So</button></div></fieldset>
-      <fieldset><legend>Beginn</legend>
-        ${Object.entries(START).map(([k, v]) => `<label class="opt"><input type="radio" name="start_type" value="${k}" ${k === s.start_type ? "checked" : ""}>${v}</label>`).join("")}
-        <label data-for="time"><input type="time" name="time" value="${esc(s.time.slice(0, 5))}" aria-label="Uhrzeit"></label>
-        <label data-for="sun"><div class="soft">Minuten danach, negativ = davor</div><input type="number" name="offset" min="-240" max="240" value="${s.offset}"></label>
-      </fieldset>
-      <fieldset><legend>Verhalten</legend>
-        ${Object.entries(MODES).map(([k, [v, d]]) => `<label class="opt"><input type="radio" name="mode" value="${k}" ${k === s.mode ? "checked" : ""}><span>${v}<small>${d}</small></span></label>`).join("")}</fieldset>
-      <div data-for="light" style="display:grid;gap:16px">
-        <label><div class="lab">Helligkeit <output name="b"></output></div><input type="range" name="brightness" min="1" max="100" value="${s.brightness}"></label>
-        <div><label class="opt"><input type="checkbox" name="use_kelvin" ${s.kelvin ? "checked" : ""}><span>Farbtemperatur <output name="k"></output></span></label>
-          <input type="range" name="kelvin" min="1800" max="6500" step="50" value="${s.kelvin || 3000}" aria-label="Farbtemperatur"></div>
-        <fieldset ${room.lights.length < 2 ? "hidden" : ""}><legend>Lichter</legend>
-          ${room.lights.map((l) => `<label class="opt"><input type="checkbox" name="lights" value="${esc(l)}" ${!s.lights?.length || s.lights.includes(l) ? "checked" : ""}>${esc(this._name(l))}</label>`).join("")}</fieldset>
-        <div ${room.delay === null ? "hidden" : ""}><label class="opt"><input type="checkbox" name="use_delay" ${s.delay ? "checked" : ""}>Eigene Nachlaufzeit in Minuten</label>
-          <input type="number" name="delay" min="0.5" max="120" step="0.5" value="${s.delay || room.delay || 2}" aria-label="Nachlaufzeit in Minuten"></div>
+      `<h2>${segment ? "Zeit ändern" : "Neue Zeit"}</h2>
+      <div class="whens">${when("Von", "s_", s.start_type, s.time, s.offset)}${when("Bis", "e_", s.end_type, s.end_time || "22:00", s.end_offset || 0)}</div>
+      <fieldset><legend>An welchen Tagen</legend><div class="chips">${[["all", "Jeden Tag"], ["work", "Mo bis Fr"], ["weekend", "Sa und So"], ["own", "Eigene Auswahl"]]
+        .map(([k, v]) => `<button type="button" class="chip" data-set="${k}">${v}</button>`).join("")}</div>
+        <div class="chips" data-own style="margin-top:8px">${Object.entries(DAYS).map(([k, v]) => `<button type="button" class="chip" data-d="${k}">${v}</button>`).join("")}</div></fieldset>
+      <label><div class="lab">Licht geht an</div><select name="mode" style="width:100%;max-width:none">
+        ${Object.entries(MODES).filter(([k]) => k === s.mode || room.motion.length || !["motion", "hold"].includes(k)).map(([k, v]) => `<option value="${k}" ${k === s.mode ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+      <div data-light style="display:grid;gap:16px">
+        <label><div class="lab">Helligkeit <output name="b"></output></div><span class="slider bri" style="--c:#ffd591"><input type="range" name="brightness" min="1" max="100" value="${s.brightness}"></span></label>
+        <fieldset ${tones.length < 2 ? "hidden" : ""}><legend>Farbe</legend><div class="chips">${tones.map(([k, v]) => `<button type="button" class="chip" data-tone="${k}">${v}</button>`).join("")}</div>
+          <label data-tone-for="white" class="slider" style="margin-top:12px;--bg:linear-gradient(to right,${[1800, 2700, 4000, 5200, 6500].map(tint).join(",")})"><span class="sr">Weißton</span>
+            <input type="range" name="kelvin" min="1800" max="6500" step="50" value="${s.kelvin || 2700}"></label>
+          <div data-tone-for="white" class="soft"><output name="k"></output></div>
+          <label data-tone-for="color" class="slider" style="margin-top:12px;--bg:linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)"><span class="sr">Farbton</span>
+            <input type="range" name="hue" min="0" max="359" value="${hs[0]}"></label>
+          <label data-tone-for="color" class="slider sat" style="margin-top:12px"><span class="sr">Kräftigkeit</span><input type="range" name="sat" min="0" max="100" value="${hs[1]}"></label>
+        </fieldset>
       </div>
+      <details class="kind" ${s.delay || s.lights?.length ? "open" : ""}><summary>Mehr</summary><div style="display:grid;gap:16px;padding-top:8px">
+        <label><div class="lab">Name</div><input type="text" name="name" maxlength="50" value="${esc(s.name)}"></label>
+        <fieldset data-light ${room.lights.length < 2 ? "hidden" : ""}><legend>Nur diese Lichter</legend>
+          ${room.lights.map((l) => `<label class="opt"><input type="checkbox" name="lights" value="${esc(l)}" ${picked.includes(l) ? "checked" : ""}>${esc(this._short(l, room))}</label>`).join("")}</fieldset>
+        <div ${room.delay === null ? "hidden" : ""}><label class="opt"><input type="checkbox" name="use_delay" ${s.delay ? "checked" : ""}>Eigene Zeit bis zum Ausschalten, in Minuten</label>
+          <input type="number" name="delay" min="0.5" max="120" step="0.5" value="${s.delay || room.delay || 2}" aria-label="Minuten bis zum Ausschalten"></div></div></details>
+      <p class="sum" aria-live="polite"></p>
       <div class="err" role="alert"></div>
       <div class="foot">${segment ? `<button type="button" class="btn danger" data-del>Löschen</button>` : ""}<span class="grow"></span>
         <button type="button" class="btn" data-close>Abbrechen</button><button class="btn main">Speichern</button></div>`,
       async () => {
         const f = form.elements;
         const lights = [...form.querySelectorAll("[name=lights]:checked")].map((x) => x.value);
-        const error = !f.name.value.trim()
-          ? "Bitte einen Namen eingeben."
-          : !days.size
-            ? "Bitte mindestens einen Wochentag wählen."
-            : f.start_type.value === "time" && !f.time.value
-              ? "Bitte eine Uhrzeit eingeben."
-              : !f.offset.value || !f.offset.validity.valid
-                ? "Der Versatz muss zwischen -240 und 240 Minuten liegen."
-                : f.mode.value !== "off" && !lights.length
-                  ? "Bitte mindestens ein Licht wählen."
-                  : f.use_delay.checked && (!f.delay.value || !f.delay.validity.valid)
-                    ? "Die Nachlaufzeit muss zwischen 0,5 und 120 Minuten liegen, in halben Schritten."
-                    : "";
+        const error = !days.size
+          ? "Bitte mindestens einen Wochentag wählen."
+          : (f.s_type.value === "time" && !f.s_time.value) || (f.e_type.value === "time" && !f.e_time.value)
+            ? "Bitte eine Uhrzeit eingeben."
+            : f.mode.value !== "off" && !lights.length
+              ? "Bitte mindestens ein Licht wählen."
+              : f.use_delay.checked && (!f.delay.value || !f.delay.validity.valid)
+                ? "Die Zeit bis zum Ausschalten muss zwischen 0,5 und 120 Minuten liegen, in halben Schritten."
+                : "";
         form.querySelector(".err").textContent = error;
         if (error) return;
-        const data = {
-          days: Object.keys(DAYS).filter((d) => days.has(d)),
-          start_type: f.start_type.value,
-          time: f.time.value || "00:00",
-          offset: Number(f.offset.value),
-          mode: f.mode.value,
-          brightness: Number(f.brightness.value),
-        };
-        if (f.use_kelvin.checked) data.kelvin = Number(f.kelvin.value);
+        const data = read();
         if (f.use_delay.checked) data.delay = Number(f.delay.value);
         if (lights.length && lights.length < room.lights.length) data.lights = lights;
-        const msg = { entry_id: room.entry_id, name: f.name.value.trim(), data };
+        const msg = { entry_id: room.entry_id, name: f.name.value.trim() || partOfDay(data), data };
         if (segment) msg.segment_id = segment.segment_id;
         if (await this._send("segment/save", msg)) this._dialog.close();
       }
     );
+    const read = () => {
+      const f = form.elements;
+      const data = {
+        days: Object.keys(DAYS).filter((d) => days.has(d)),
+        start_type: f.s_type.value,
+        time: f.s_time.value || "00:00",
+        offset: Number(f.s_offset.value),
+        mode: f.mode.value,
+        brightness: Number(f.brightness.value),
+      };
+      if (f.e_type.value !== "next") Object.assign(data, { end_type: f.e_type.value, end_time: f.e_time.value || "00:00", end_offset: Number(f.e_offset.value) });
+      if (tone === "white") data.kelvin = Number(f.kelvin.value);
+      if (tone === "color") data.color = hsToRgb([Number(f.hue.value), Number(f.sat.value)]);
+      return data;
+    };
     const update = () => {
       const f = form.elements;
       form.querySelectorAll("[data-d]").forEach((b) => b.setAttribute("aria-pressed", days.has(b.dataset.d)));
-      const time = f.start_type.value === "time";
-      form.querySelector("[data-for=time]").hidden = !time;
-      form.querySelector("[data-for=sun]").hidden = time;
-      form.querySelector("[data-for=light]").hidden = f.mode.value === "off";
+      form.querySelectorAll("[data-set]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.set === chosenDays));
+      form.querySelector("[data-own]").hidden = chosenDays !== "own";
+      for (const p of ["s_", "e_"]) {
+        const type = f[`${p}type`].value;
+        f[`${p}time`].hidden = type !== "time";
+        f[`${p}offset`].hidden = !["sunrise", "sunset"].includes(type);
+      }
+      form.querySelectorAll("[data-light]").forEach((b) => (b.hidden = f.mode.value === "off" || (b.matches("fieldset") && room.lights.length < 2)));
       f.b.value = `${f.brightness.value} %`;
-      f.kelvin.hidden = !f.use_kelvin.checked;
-      f.k.value = f.use_kelvin.checked ? `${f.kelvin.value} K` : "";
+      f.k.value = `${f.kelvin.value} K`;
+      form.querySelectorAll("[data-tone]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.tone === tone));
+      form.querySelectorAll("[data-tone-for]").forEach((b) => (b.hidden = b.dataset.toneFor !== tone));
+      form.querySelector(".sat").style.setProperty("--bg", `linear-gradient(to right,#fff,${css(hsToRgb([Number(f.hue.value), 100]))})`);
+      form.querySelector(".bri").style.setProperty("--v", `${f.brightness.value}%`);
       f.delay.hidden = !f.use_delay.checked;
+      const data = read();
+      f.name.placeholder = partOfDay(data);
+      form.querySelector(".sum").innerHTML = `<b>${esc(daysText(data.days))}, ${esc(spanText(data))}</b><br>${esc(lightText(data))}`;
     };
     form.addEventListener("input", update);
     form.addEventListener("click", (ev) => {
       const { d, set } = ev.target.dataset;
+      if (ev.target.dataset.tone) tone = ev.target.dataset.tone;
       if (d && !days.delete(d)) days.add(d);
       if (set) {
-        days.clear();
-        ({ all: Object.keys(DAYS), work: WORK, weekend: WEEKEND })[set].forEach((x) => days.add(x));
+        chosenDays = set;
+        if (PRESETS[set]) {
+          days.clear();
+          PRESETS[set].forEach((x) => days.add(x));
+        }
       }
       update();
     });
@@ -876,11 +1366,6 @@ class LichtsteuerungPanel extends HTMLElement {
       form.querySelectorAll(".press small").forEach((x) => (x.textContent = ""));
       ev.target.remove();
     });
-  }
-
-  _go(url) {
-    history.pushState(null, "", url);
-    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
   }
 
   _buttons(room) {

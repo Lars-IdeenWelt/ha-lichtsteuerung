@@ -29,8 +29,8 @@ automatisch mit. Neue, verschobene oder umbenannte Geräte und Bereiche werden �
 - **Geräte zuordnen:** verteilt alle Geräte ohne Bereich auf einmal. Passt der Name, ist der Bereich schon vorgeschlagen.
 - **Neuer Bereich:** legt einen Bereich in Home Assistant an, ordnet Geräte zu und richtet den Raum ein.
 - Alle Zuordnungen gelten in ganz Home Assistant, nicht nur hier.
-- Unerwünschte Geräte: Raum aufklappen → **Geräte** → abwählen.
-- Steckdosen werden nicht automatisch geschaltet. Hängt eine Lampe daran: Raum aufklappen →
+- Unerwünschte Geräte: Raum öffnen → **Einstellungen** → **Geräte** → abwählen.
+- Steckdosen werden nicht automatisch geschaltet. Hängt eine Lampe daran: Raum öffnen → **Einstellungen** →
   **Geräte** → **Geräte ergänzen**. Nicht erkannte Taster ergänzt du in den Einstellungen des Raums.
 - Lichtgruppen werden ausgelassen, weil ihre Lampen schon einzeln enthalten sind.
 
@@ -38,32 +38,41 @@ Bisherige Automationen für denselben Raum vorher deaktivieren, sonst arbeiten b
 
 ## Seite „Lichtsteuerung“
 
-Erscheint in der Seitenleiste, sobald ein Raum angelegt ist. Alle Benutzer können dort Licht,
-Automatik und Nachlaufzeit bedienen. Zeitplan und Tasten ändern nur Administratoren.
+Erscheint in der Seitenleiste, sobald ein Raum angelegt ist. Links stehen alle Räume mit An/Aus und
+Helligkeit. Ein Tipp auf den Raum öffnet drei Reiter:
+
+- **Licht:** alle Lampen zusammen oder einzeln, mit Helligkeit, Weißton, Farbe und Effekten, je nachdem was die Lampe kann.
+  „Licht so merken“ übernimmt die aktuelle Einstellung in den laufenden Eintrag des Zeitplans.
+- **Zeitplan:** wann welche Einstellung gilt.
+- **Einstellungen:** Nachlaufzeit, Geräte und Tasten.
+
+Alle Benutzer können Licht, Automatik und Nachlaufzeit bedienen. Zeitplan, Geräte und Tasten ändern nur Administratoren.
 
 ## Zeitplan
 
-Neue Räume starten mit *Tag* (7 Uhr, 100 %), *Abend* (Sonnenuntergang, 60 %) und *Nacht* (23 Uhr, 10 %).
-Auf der Seite **Lichtsteuerung** oder der Seite der Integration lassen sich Zeitabschnitte je Raum hinzufügen, ändern und löschen.
-Ein Abschnitt gilt, bis der nächste beginnt. Für jeden wählbar:
+Jeder Eintrag heißt: **von, bis, diese Einstellung.** Neue Räume starten mit *Tag* (7 Uhr bis Sonnenuntergang, 100 %),
+*Abend* (bis 23 Uhr, 60 %) und *Nacht* (bis 7 Uhr, 10 %). Je Eintrag wählbar:
 
-- Wochentage, z. B. ein eigener *Tag* für Sa/So ab 9 Uhr
-- Beginn: Uhrzeit, Sonnenaufgang oder Sonnenuntergang mit Versatz
-- Helligkeit, Farbtemperatur, nur bestimmte Lichter, eigene Nachlaufzeit
-- Verhalten:
+- Von und Bis: Uhrzeit, Sonnenaufgang oder Sonnenuntergang, auch einige Minuten vorher oder später
+- Tage: jeden Tag, Mo bis Fr, Sa und So oder eine eigene Auswahl
+- Helligkeit, Weißton oder Farbe
+- unter „Mehr“: Name, nur bestimmte Lichter, eigene Zeit bis zum Ausschalten
+- wann das Licht angeht:
 
-| Verhalten | Wirkung |
+| Licht geht an | Wirkung |
 |---|---|
-| Bewegung schaltet ein | Normalfall |
-| Nur per Schalter ein, Bewegung hält an | Gut für nachts mit Haustier und fürs Schlafzimmer |
-| Dauerhaft an | z. B. Außenlicht ab Sonnenuntergang |
-| Automatik schaltet nicht ein | Pause |
+| Bei Bewegung | Normalfall |
+| Die ganze Zeit | z. B. Außenlicht ab Sonnenuntergang |
+| Nur per Schalter, Bewegung hält es an | Gut für nachts mit Haustier und fürs Schlafzimmer |
+| Gar nicht | Automatik macht Pause |
+
+Hat der Plan Lücken, legt „Übrige Zeit“ fest, was dann gilt. Überschneiden sich Einträge, gilt der, der später beginnt.
 
 ## Haustiere
 
 Ein Melder kann Hund und Mensch nicht sicher unterscheiden. Diese Mittel helfen, auch kombiniert:
 
-1. **Nachts „Nur per Schalter ein“** im Zeitplan.
+1. **Nachts „Nur per Schalter, Bewegung hält es an“** im Zeitplan.
 2. **Personen angeben:** Ist niemand zu Hause, macht Bewegung kein Licht.
 3. **Zwei Melder in verschiedener Höhe** und „So viele Melder müssen gleichzeitig auslösen“ = 2.
 4. **Melder, die Licht nur anhalten:** für Melder, die das Tier oft auslöst.
@@ -83,7 +92,7 @@ Vorgabe, solange nichts anderes eingestellt ist:
 | Doppelklick | Zurück zur Automatik |
 | Lang gedrückt | Nichts, frei belegbar |
 
-Ändern: Seite **Lichtsteuerung** → Raum aufklappen → **Tasten belegen**, dann die Taste drücken.
+Ändern: Seite **Lichtsteuerung** → Raum öffnen → **Einstellungen** → **Tasten belegen**, dann die Taste drücken.
 Jede Taste kann auch eine einzelne Lampe schalten. Gehört ein Schalter zu mehreren Räumen,
 wird er in jedem Raum getrennt belegt. Nicht gewünschte Tasten dort auf „Nichts“ stellen.
 

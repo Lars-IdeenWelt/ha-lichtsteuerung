@@ -25,9 +25,13 @@ from .const import (
     CONF_AREA,
     CONF_BRIGHTNESS,
     CONF_BUTTONS,
+    CONF_COLOR,
     CONF_CONFIRM,
     CONF_DAYS,
     CONF_DELAY,
+    CONF_END_OFFSET,
+    CONF_END_TIME,
+    CONF_END_TYPE,
     CONF_EXCLUDE,
     CONF_HOLD,
     CONF_KELVIN,
@@ -40,6 +44,7 @@ from .const import (
     CONF_MOTION,
     CONF_OFFSET,
     CONF_ONLY_DARK,
+    CONF_OUTSIDE,
     CONF_PERSONS,
     CONF_START_TYPE,
     CONF_SWITCHES,
@@ -129,6 +134,9 @@ def _segment(name: str, start: dict[str, Any], brightness: int, kelvin: int):
             CONF_START_TYPE: "time",
             CONF_TIME: "00:00:00",
             CONF_OFFSET: 0,
+            CONF_END_TYPE: "time",
+            CONF_END_TIME: "00:00:00",
+            CONF_END_OFFSET: 0,
             CONF_MODE: SegmentMode.MOTION.value,
             CONF_BRIGHTNESS: brightness,
             CONF_KELVIN: kelvin,
@@ -143,9 +151,19 @@ def _segment(name: str, start: dict[str, Any], brightness: int, kelvin: int):
 def default_segments() -> list[ConfigSubentryData]:
     """Startplan für neue Räume."""
     return [
-        _segment("Tag", {CONF_TIME: "07:00:00"}, 100, 4000),
-        _segment("Abend", {CONF_START_TYPE: "sunset"}, 60, 2700),
-        _segment("Nacht", {CONF_TIME: "23:00:00"}, 10, 2200),
+        _segment("Tag", {CONF_TIME: "07:00:00", CONF_END_TYPE: "sunset"}, 100, 4000),
+        _segment(
+            "Abend",
+            {CONF_START_TYPE: "sunset", CONF_END_TIME: "23:00:00"},
+            60,
+            2700,
+        ),
+        _segment(
+            "Nacht",
+            {CONF_TIME: "23:00:00", CONF_END_TIME: "07:00:00"},
+            10,
+            2200,
+        ),
     ]
 
 
@@ -314,7 +332,7 @@ class LichtOptionsFlow(OptionsFlow):
             # Belegung und Abwahl werden auf der eigenen Seite gepflegt
             kept = {
                 key: self.config_entry.options[key]
-                for key in (CONF_BUTTONS, CONF_EXCLUDE)
+                for key in (CONF_BUTTONS, CONF_EXCLUDE, CONF_OUTSIDE)
                 if key in self.config_entry.options
             }
             return self.async_create_entry(data={**self._data, **user_input, **kept})
@@ -342,6 +360,11 @@ class SegmentFlow(ConfigSubentryFlow):
                 ),
                 vol.Required(CONF_TIME, default="07:00:00"): sel.TimeSelector(),
                 vol.Required(CONF_OFFSET, default=0): _number(-240, 240, "min"),
+                vol.Required(CONF_END_TYPE, default="time"): _select(
+                    START_TYPES, "start_type"
+                ),
+                vol.Required(CONF_END_TIME, default="22:00:00"): sel.TimeSelector(),
+                vol.Required(CONF_END_OFFSET, default=0): _number(-240, 240, "min"),
                 vol.Required(CONF_MODE, default=SegmentMode.MOTION.value): _select(
                     [mode.value for mode in SegmentMode], "mode"
                 ),
@@ -351,6 +374,7 @@ class SegmentFlow(ConfigSubentryFlow):
                     )
                 ),
                 vol.Optional(CONF_KELVIN): _number(1800, 6500, "K", 50),
+                vol.Optional(CONF_COLOR): sel.ColorRGBSelector(),
                 vol.Optional(CONF_LIGHTS): sel.EntitySelector(
                     sel.EntitySelectorConfig(include_entities=lights, multiple=True)
                 ),

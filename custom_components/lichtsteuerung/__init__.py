@@ -18,9 +18,10 @@ from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import ConfigType
 
 from .areas import area_name, devices_for
-from .const import CONF_AREA, DOMAIN, SIGNAL_UPDATED
+from .const import CONF_AREA, DOMAIN, SIGNAL_UPDATED, SUBENTRY_SEGMENT
 from .controller import RoomController
 from .panel import async_register_panel
+from .schedule import with_ends
 from .websocket import async_register_commands
 
 PLATFORMS = [Platform.BUTTON, Platform.NUMBER, Platform.SENSOR, Platform.SWITCH]
@@ -41,6 +42,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: LichtConfigEntry) -> bool:
     """Einen Raum einrichten."""
+    _update_plan(hass, entry)
     controller = entry.runtime_data = RoomController(hass, entry)
     # Erst die Entitäten: sie stellen die gespeicherten Einstellungen wieder her
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -67,6 +69,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: LichtConfigEntry) -> boo
     )
     entry.async_on_unload(entry.add_update_listener(_updated))
     return True
+
+
+@callback
+def _update_plan(hass: HomeAssistant, entry: LichtConfigEntry) -> None:
+    """Zeitpläne aus Versionen ohne Endzeit umstellen."""
+    plan = {
+        key: sub.data
+        for key, sub in entry.subentries.items()
+        if sub.subentry_type == SUBENTRY_SEGMENT
+    }
+    for key, data in with_ends(plan).items():
+        hass.config_entries.async_update_subentry(
+            entry, entry.subentries[key], data=data
+        )
 
 
 @callback

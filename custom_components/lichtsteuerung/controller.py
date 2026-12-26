@@ -13,6 +13,7 @@ from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_BRIGHTNESS_PCT,
     ATTR_COLOR_TEMP_KELVIN,
+    ATTR_RGB_COLOR,
     ATTR_TRANSITION,
 )
 from homeassistant.config_entries import ConfigEntry
@@ -52,6 +53,7 @@ from .const import (
     CONF_MANUAL_ON,
     CONF_MIN_SENSORS,
     CONF_ONLY_DARK,
+    CONF_OUTSIDE,
     CONF_PERSONS,
     CONF_TRANSITION,
     CONF_WARN,
@@ -101,6 +103,7 @@ class RoomController:
         self._manual_off = float(opts[CONF_MANUAL_OFF]) * 60
         self._transition = float(opts[CONF_TRANSITION])
         self._z2m_topic: str = opts[CONF_Z2M_TOPIC].strip("/")
+        self._outside_off = opts[CONF_OUTSIDE] == "off"
         self.segments = [
             Segment.from_data(sub.title, sub.data, sub.subentry_id)
             for sub in entry.subentries.values()
@@ -254,7 +257,12 @@ class RoomController:
 
     @property
     def _segment_mode(self) -> SegmentMode:
-        return self.segment.mode if self.segment else SegmentMode.MOTION
+        if self.segment:
+            return self.segment.mode
+        # Außerhalb des Zeitplans; ohne Melder soll dort nichts brennen
+        if self.segments and (self._outside_off or not self.has_sensors):
+            return SegmentMode.OFF
+        return SegmentMode.MOTION
 
     @property
     def _someone_home(self) -> bool:
@@ -576,6 +584,7 @@ class RoomController:
                 [light],
                 segment.brightness if segment else 100,
                 segment.kelvin if segment else None,
+                segment.color if segment else None,
             )
         lit = any(self._expected.values())
         self._set_mode(RoomMode.MANUAL_ON if lit else RoomMode.MANUAL_OFF)
@@ -705,13 +714,22 @@ class RoomController:
             targets,
             segment.brightness if segment else 100,
             segment.kelvin if segment else None,
+            segment.color if segment else None,
         )
         self._turn_off([x for x in self.lights if x not in targets])
 
     @callback
-    def _turn_on(self, lights: list[str], brightness: int, kelvin: int | None) -> None:
+    def _turn_on(
+        self,
+        lights: list[str],
+        brightness: int,
+        kelvin: int | None = None,
+        color: tuple[int, ...] | None = None,
+    ) -> None:
         data: dict[str, Any] = {ATTR_BRIGHTNESS_PCT: brightness}
-        if kelvin:
+        if color:
+            data[ATTR_RGB_COLOR] = list(color)
+        elif kelvin:
             data[ATTR_COLOR_TEMP_KELVIN] = kelvin
         self._command(lights, True, data)
 

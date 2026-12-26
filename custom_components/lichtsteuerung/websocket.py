@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Any
 
@@ -27,13 +28,18 @@ from .const import (
     CONF_AREA,
     CONF_BRIGHTNESS,
     CONF_BUTTONS,
+    CONF_COLOR,
     CONF_DAYS,
     CONF_DELAY,
+    CONF_END_OFFSET,
+    CONF_END_TIME,
+    CONF_END_TYPE,
     CONF_EXCLUDE,
     CONF_KELVIN,
     CONF_LIGHTS,
     CONF_MODE,
     CONF_OFFSET,
+    CONF_OUTSIDE,
     CONF_START_TYPE,
     CONF_TIME,
     DOMAIN,
@@ -44,7 +50,7 @@ from .const import (
     SegmentMode,
 )
 from .controller import RoomController
-from .schedule import week
+from .schedule import moment
 
 
 def _time(value: Any) -> str:
@@ -57,9 +63,15 @@ SEGMENT_SCHEMA = vol.Schema(
         vol.Required(CONF_START_TYPE): vol.In(START_TYPES),
         vol.Required(CONF_TIME): _time,
         vol.Required(CONF_OFFSET): vol.All(vol.Coerce(int), vol.Range(-240, 240)),
+        vol.Optional(CONF_END_TYPE): vol.In(START_TYPES),
+        vol.Optional(CONF_END_TIME): _time,
+        vol.Optional(CONF_END_OFFSET): vol.All(vol.Coerce(int), vol.Range(-240, 240)),
         vol.Required(CONF_MODE): vol.In([mode.value for mode in SegmentMode]),
         vol.Required(CONF_BRIGHTNESS): vol.All(vol.Coerce(int), vol.Range(1, 100)),
         vol.Optional(CONF_KELVIN): vol.All(vol.Coerce(int), vol.Range(1800, 6500)),
+        vol.Optional(CONF_COLOR): vol.All(
+            [vol.All(vol.Coerce(int), vol.Range(0, 255))], vol.Length(3, 3)
+        ),
         vol.Optional(CONF_LIGHTS): [cv.entity_id],
         vol.Optional(CONF_DELAY): vol.All(vol.Coerce(float), vol.Range(0.5, 120)),
     }
@@ -84,6 +96,7 @@ def async_register_commands(hass: HomeAssistant) -> None:
         ws_devices,
         ws_assign,
         ws_create_area,
+        ws_outside,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -126,6 +139,28 @@ def _found(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
     }
 
 
+def _today(hass: HomeAssistant, data: Mapping[str, Any]) -> dict[str, str | None]:
+    """Heutige Uhrzeiten eines Eintrags, auch für Sonnenauf- und -untergang."""
+    today = dt_util.now().date()
+
+    def text(
+        kind: str, time: str, offset: str, default: str | None = None
+    ) -> str | None:
+        when = moment(
+            hass,
+            data.get(kind, default),
+            data.get(time, "00:00:00"),
+            int(data.get(offset, 0)),
+            today,
+        )
+        return dt_util.as_local(when).strftime("%H:%M") if when else None
+
+    return {
+        "from": text(CONF_START_TYPE, CONF_TIME, CONF_OFFSET, "time"),
+        "to": text(CONF_END_TYPE, CONF_END_TIME, CONF_END_OFFSET),
+    }
+
+
 def _room(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
     ctl = entry.runtime_data
     following = ctl.next_segment
@@ -149,17 +184,22 @@ def _room(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
         "last_press": ctl.last_press,
         "segment_id": ctl.segment.segment_id if ctl.segment else None,
         "next": {
-            "name": following.name,
+            "name": following.name if following else None,
             "start": ctl.next_start.isoformat(),
         }
-        if following and ctl.next_start
+        if ctl.next_start
         else None,
         "segments": [
-            {"segment_id": sub.subentry_id, "name": sub.title, **sub.data}
+            {
+                "segment_id": sub.subentry_id,
+                "name": sub.title,
+                **sub.data,
+                **_today(hass, sub.data),
+            }
             for sub in entry.subentries.values()
             if sub.subentry_type == SUBENTRY_SEGMENT
         ],
-        "week": week(hass, ctl.segments, dt_util.utcnow()),
+        "outside": entry.options.get(CONF_OUTSIDE, "motion"),
     }
 
 
@@ -339,6 +379,7 @@ def ws_copy(hass, connection, msg) -> None:
             hass.config_entries.async_remove_subentry(entry, subentry_id)
         for name, data in plan:
             hass.config_entries.async_add_subentry(entry, _subentry(name, data))
+        _set_outside(hass, entry, source.options.get(CONF_OUTSIDE, "motion"))
     connection.send_result(msg["id"])
 
 
@@ -582,3 +623,27 @@ async def ws_create_area(hass, connection, msg) -> None:
             data={CONF_AREA: area.id, CONF_LIGHTS: relays},
         )
     connection.send_result(msg["id"], {"area_id": area.id})
+
+
+@callback
+def _set_outside(hass: HomeAssistant, entry: ConfigEntry, value: str) -> None:
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, CONF_OUTSIDE: value}
+    )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/outside",
+        vol.Required("entry_id"): str,
+        vol.Required("value"): vol.In(["motion", "off"]),
+    }
+)
+@callback
+def ws_outside(hass, connection, msg) -> None:
+    """Festlegen, was außerhalb des Zeitplans gilt."""
+    if (entry := _find(hass, connection, msg)) is None:
+        return
+    _set_outside(hass, entry, msg["value"])
+    connection.send_result(msg["id"])
