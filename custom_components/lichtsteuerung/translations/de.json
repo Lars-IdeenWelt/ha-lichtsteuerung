@@ -1,0 +1,228 @@
+{
+  "title": "Lichtsteuerung",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Raum anlegen",
+        "description": "Wähle aus, was zu diesem Raum gehört.",
+        "data": {
+          "name": "Name des Raums",
+          "lights": "Lichter",
+          "motion": "Bewegungsmelder, die Licht einschalten",
+          "hold_sensors": "Melder, die Licht nur anhalten",
+          "switches": "Taster und Schalter",
+          "lux_sensor": "Helligkeitssensor"
+        },
+        "data_description": {
+          "hold_sensors": "Für Melder, die oft vom Haustier ausgelöst werden: Sie schalten nie ein, verhindern aber, dass das Licht ausgeht.",
+          "switches": "Fernbedienungen und Wandtaster, z. B. aus Zigbee2MQTT oder Matter.",
+          "lux_sensor": "Ohne Sensor entscheidet der Sonnenstand."
+        }
+      },
+      "behaviour": {
+        "title": "Verhalten",
+        "description": "Die Vorgaben passen für die meisten Räume.",
+        "data": {
+          "only_dark": "Nur einschalten, wenn es dunkel ist",
+          "persons": "Nur auf Bewegung reagieren, wenn jemand zu Hause ist",
+          "min_sensors": "So viele Melder müssen gleichzeitig auslösen",
+          "confirm_seconds": "Bewegung muss mindestens so lange anhalten",
+          "warn_seconds": "Vor dem Ausschalten so lange abdimmen",
+          "manual_on_minutes": "Von Hand eingeschaltet: aus, wenn so lange niemand da war",
+          "manual_off_minutes": "Von Hand ausgeschaltet: Automatik wieder aktiv, wenn so lange niemand da war",
+          "transition": "Weicher Übergang",
+          "z2m_topic": "Zigbee2MQTT-Basis-Topic"
+        },
+        "data_description": {
+          "only_dark": "Für Räume ohne Fenster ausschalten.",
+          "persons": "So macht das Haustier kein Licht, während ihr weg seid.",
+          "min_sensors": "Haustier-Filter: 2 wählen, wenn zwei Melder in verschiedener Höhe hängen.",
+          "confirm_seconds": "Haustier-Filter, nur für Präsenzmelder (Radar) sinnvoll. 0 = sofort.",
+          "manual_on_minutes": "0 = nie automatisch ausschalten.",
+          "transition": "Manche Lampen (z. B. ältere IKEA) vertragen nur 0."
+        }
+      }
+    },
+    "error": {
+      "no_lights": "Bitte mindestens ein Licht auswählen."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Geräte",
+        "description": "Was gehört zu diesem Raum?",
+        "data": {
+          "lights": "Lichter",
+          "motion": "Bewegungsmelder, die Licht einschalten",
+          "hold_sensors": "Melder, die Licht nur anhalten",
+          "switches": "Taster und Schalter",
+          "lux_sensor": "Helligkeitssensor"
+        },
+        "data_description": {
+          "hold_sensors": "Für Melder, die oft vom Haustier ausgelöst werden: Sie schalten nie ein, verhindern aber, dass das Licht ausgeht.",
+          "switches": "Fernbedienungen und Wandtaster, z. B. aus Zigbee2MQTT oder Matter.",
+          "lux_sensor": "Ohne Sensor entscheidet der Sonnenstand."
+        }
+      },
+      "behaviour": {
+        "title": "Verhalten",
+        "description": "Die Vorgaben passen für die meisten Räume.",
+        "data": {
+          "only_dark": "Nur einschalten, wenn es dunkel ist",
+          "persons": "Nur auf Bewegung reagieren, wenn jemand zu Hause ist",
+          "min_sensors": "So viele Melder müssen gleichzeitig auslösen",
+          "confirm_seconds": "Bewegung muss mindestens so lange anhalten",
+          "warn_seconds": "Vor dem Ausschalten so lange abdimmen",
+          "manual_on_minutes": "Von Hand eingeschaltet: aus, wenn so lange niemand da war",
+          "manual_off_minutes": "Von Hand ausgeschaltet: Automatik wieder aktiv, wenn so lange niemand da war",
+          "transition": "Weicher Übergang",
+          "z2m_topic": "Zigbee2MQTT-Basis-Topic"
+        },
+        "data_description": {
+          "only_dark": "Für Räume ohne Fenster ausschalten.",
+          "persons": "So macht das Haustier kein Licht, während ihr weg seid.",
+          "min_sensors": "Haustier-Filter: 2 wählen, wenn zwei Melder in verschiedener Höhe hängen.",
+          "confirm_seconds": "Haustier-Filter, nur für Präsenzmelder (Radar) sinnvoll. 0 = sofort.",
+          "manual_on_minutes": "0 = nie automatisch ausschalten.",
+          "transition": "Manche Lampen (z. B. ältere IKEA) vertragen nur 0."
+        }
+      }
+    },
+    "error": {
+      "no_lights": "Bitte mindestens ein Licht auswählen."
+    }
+  },
+  "config_subentries": {
+    "zeitabschnitt": {
+      "entry_type": "Zeitabschnitt",
+      "initiate_flow": {
+        "user": "Zeitabschnitt hinzufügen",
+        "reconfigure": "Zeitabschnitt ändern"
+      },
+      "step": {
+        "user": {
+          "title": "Neuer Zeitabschnitt",
+          "description": "Ein Abschnitt gilt, bis der nächste beginnt.",
+          "data": {
+            "name": "Name",
+            "days": "Wochentage",
+            "start_type": "Beginn",
+            "time": "Uhrzeit",
+            "offset": "Versatz zur Sonne",
+            "mode": "Verhalten",
+            "brightness": "Helligkeit",
+            "kelvin": "Farbtemperatur",
+            "lights": "Nur diese Lichter",
+            "delay": "Eigene Nachlaufzeit"
+          },
+          "data_description": {
+            "time": "Gilt nur bei Beginn zur festen Uhrzeit.",
+            "offset": "Gilt nur bei Sonnenauf- und -untergang. Negativ = früher.",
+            "lights": "Leer = alle Lichter des Raums.",
+            "delay": "Leer = Nachlaufzeit des Raums."
+          }
+        },
+        "reconfigure": {
+          "title": "Zeitabschnitt ändern",
+          "description": "Ein Abschnitt gilt, bis der nächste beginnt.",
+          "data": {
+            "name": "Name",
+            "days": "Wochentage",
+            "start_type": "Beginn",
+            "time": "Uhrzeit",
+            "offset": "Versatz zur Sonne",
+            "mode": "Verhalten",
+            "brightness": "Helligkeit",
+            "kelvin": "Farbtemperatur",
+            "lights": "Nur diese Lichter",
+            "delay": "Eigene Nachlaufzeit"
+          },
+          "data_description": {
+            "time": "Gilt nur bei Beginn zur festen Uhrzeit.",
+            "offset": "Gilt nur bei Sonnenauf- und -untergang. Negativ = früher.",
+            "lights": "Leer = alle Lichter des Raums.",
+            "delay": "Leer = Nachlaufzeit des Raums."
+          }
+        }
+      },
+      "error": {
+        "no_days": "Bitte mindestens einen Tag auswählen."
+      },
+      "abort": {
+        "reconfigure_successful": "Zeitabschnitt gespeichert."
+      }
+    }
+  },
+  "selector": {
+    "days": {
+      "options": {
+        "mon": "Montag",
+        "tue": "Dienstag",
+        "wed": "Mittwoch",
+        "thu": "Donnerstag",
+        "fri": "Freitag",
+        "sat": "Samstag",
+        "sun": "Sonntag"
+      }
+    },
+    "start_type": {
+      "options": {
+        "time": "Feste Uhrzeit",
+        "sunrise": "Sonnenaufgang",
+        "sunset": "Sonnenuntergang"
+      }
+    },
+    "mode": {
+      "options": {
+        "motion": "Bewegung schaltet ein",
+        "hold": "Nur per Schalter ein, Bewegung hält an (gut mit Haustier)",
+        "on": "Dauerhaft an",
+        "off": "Automatik schaltet nicht ein"
+      }
+    }
+  },
+  "entity": {
+    "switch": {
+      "automatic": {
+        "name": "Automatik"
+      }
+    },
+    "button": {
+      "resume": {
+        "name": "Zurück zur Automatik"
+      }
+    },
+    "number": {
+      "delay": {
+        "name": "Nachlaufzeit"
+      },
+      "lux": {
+        "name": "Helligkeitsschwelle"
+      }
+    },
+    "sensor": {
+      "status": {
+        "name": "Status",
+        "state": {
+          "off": "Aus",
+          "auto": "An (Automatik)",
+          "dim": "Geht gleich aus",
+          "manual_on": "An (von Hand)",
+          "manual_off": "Aus (von Hand)"
+        }
+      },
+      "segment": {
+        "name": "Zeitabschnitt",
+        "state_attributes": {
+          "next_segment": {
+            "name": "Danach"
+          },
+          "next_start": {
+            "name": "Beginnt"
+          }
+        }
+      }
+    }
+  }
+}

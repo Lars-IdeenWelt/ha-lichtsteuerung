@@ -1,0 +1,782 @@
+"""Die Logik eines Raums."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from typing import Any
+
+from homeassistant.components.light import (
+    ATTR_BRIGHTNESS,
+    ATTR_BRIGHTNESS_PCT,
+    ATTR_COLOR_TEMP_KELVIN,
+    ATTR_TRANSITION,
+)
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    STATE_HOME,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import (
+    CALLBACK_TYPE,
+    Context,
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    State,
+    callback,
+)
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_point_in_utc_time,
+    async_track_state_change_event,
+)
+from homeassistant.util import dt as dt_util
+
+from .buttons import LIGHT_PREFIX, Command, is_press, parse_action
+from .const import (
+    CONF_BUTTONS,
+    CONF_CONFIRM,
+    CONF_HOLD,
+    CONF_LIGHTS,
+    CONF_LUX,
+    CONF_MANUAL_OFF,
+    CONF_MANUAL_ON,
+    CONF_MIN_SENSORS,
+    CONF_MOTION,
+    CONF_ONLY_DARK,
+    CONF_PERSONS,
+    CONF_SWITCHES,
+    CONF_TRANSITION,
+    CONF_WARN,
+    CONF_Z2M_TOPIC,
+    DARK_ELEVATION,
+    DEFAULT_DELAY_MINUTES,
+    DEFAULT_LUX,
+    DEFAULTS,
+    DOMAIN,
+    GRACE_SECONDS,
+    SIGNAL_UPDATED,
+    SUBENTRY_SEGMENT,
+    RoomMode,
+    SegmentMode,
+)
+from .schedule import Segment, resolve
+
+_LOGGER = logging.getLogger(__name__)
+_UNKNOWN = (STATE_UNAVAILABLE, STATE_UNKNOWN)
+_LIT = (RoomMode.AUTO, RoomMode.DIM, RoomMode.MANUAL_ON)
+
+
+class RoomController:
+    """Steuert die Lichter eines Raums."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        """Einstellungen übernehmen."""
+        self.hass = hass
+        self.entry = entry
+        opts: dict[str, Any] = {**DEFAULTS, **entry.options}
+        self.lights: list[str] = opts[CONF_LIGHTS]
+        self.motion: list[str] = opts.get(CONF_MOTION, [])
+        self.hold: list[str] = opts.get(CONF_HOLD, [])
+        self.switches: list[str] = opts.get(CONF_SWITCHES, [])
+        self.button_map: dict[str, dict[str, str]] = opts.get(CONF_BUTTONS, {})
+        # Schon gedrückte Tasten, für alle Räume gemeinsam
+        self.seen: dict[str, list[str]] = hass.data.setdefault(DOMAIN, {})
+        self.last_press: dict[str, Any] | None = None
+        self.persons: list[str] = opts.get(CONF_PERSONS, [])
+        self.lux_sensor: str | None = opts.get(CONF_LUX)
+        self._only_dark: bool = opts[CONF_ONLY_DARK]
+        self._min_sensors = max(1, min(int(opts[CONF_MIN_SENSORS]), len(self.motion)))
+        self._confirm = float(opts[CONF_CONFIRM])
+        self._warn = float(opts[CONF_WARN])
+        self._manual_on = float(opts[CONF_MANUAL_ON]) * 60
+        self._manual_off = float(opts[CONF_MANUAL_OFF]) * 60
+        self._transition = float(opts[CONF_TRANSITION])
+        self._z2m_topic: str = opts[CONF_Z2M_TOPIC].strip("/")
+        self.segments = [
+            Segment.from_data(sub.title, sub.data, sub.subentry_id)
+            for sub in entry.subentries.values()
+            if sub.subentry_type == SUBENTRY_SEGMENT
+        ]
+
+        # Werden von den Entitäten gesetzt
+        self.enabled = True
+        self.delay_minutes = DEFAULT_DELAY_MINUTES
+        self.lux_threshold = DEFAULT_LUX
+        self.restored_mode: str | None = None
+
+        self.mode = RoomMode.OFF
+        self.segment: Segment | None = None
+        self.next_segment: Segment | None = None
+        self.next_start: datetime | None = None
+
+        self.started = False
+        self._listeners: list[Callable[[], None]] = []
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._timer: CALLBACK_TYPE | None = None
+        self._timer_kind: str | None = None
+        self.timer_ends: datetime | None = None
+        self.reloading = False
+        self._confirm_timer: CALLBACK_TYPE | None = None
+        self._confirmed = False
+        self._schedule_timer: CALLBACK_TYPE | None = None
+        self._grace_timer: CALLBACK_TYPE | None = None
+        # Letzter bekannter bzw. befohlener Zustand; None = noch nie gemeldet
+        self._expected: dict[str, bool | None] = {}
+        self._pending: set[str] = set()
+
+    # ---------------------------------------------------------------- Aufbau
+
+    async def async_start(self) -> None:
+        """Geräte beobachten und Ausgangslage bestimmen."""
+        track = async_track_state_change_event
+        self._unsubs.append(track(self.hass, self.lights, self._light_changed))
+        if sensors := [*self.motion, *self.hold]:
+            self._unsubs.append(track(self.hass, sensors, self._motion_changed))
+        environment = ["sun.sun", *self.persons]
+        if self.lux_sensor:
+            environment.append(self.lux_sensor)
+        self._unsubs.append(track(self.hass, environment, self._environment_changed))
+
+        for light in self.lights:
+            state = self.hass.states.get(light)
+            known = state is not None and state.state not in _UNKNOWN
+            self._expected[light] = state.state == STATE_ON if known else None
+
+        self.started = True
+        self._load_segment()
+        if self._any_on():
+            self._adopt_lit()
+        elif self.restored_mode == RoomMode.MANUAL_OFF:
+            self._set_mode(RoomMode.MANUAL_OFF)
+        self._motion_changed()
+        self._notify()
+        await self._subscribe_switches()
+
+    @callback
+    def async_stop(self) -> None:
+        """Alles abmelden."""
+        self.started = False
+        self._cancel_timer()
+        for unsub in (self._confirm_timer, self._schedule_timer, self._grace_timer):
+            if unsub:
+                unsub()
+        self._confirm_timer = self._schedule_timer = self._grace_timer = None
+        while self._unsubs:
+            self._unsubs.pop()()
+
+    @callback
+    def add_listener(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
+        """Bei Änderungen benachrichtigen."""
+        self._listeners.append(listener)
+        return lambda: self._listeners.remove(listener)
+
+    def _notify(self) -> None:
+        for listener in list(self._listeners):
+            listener()
+        async_dispatcher_send(self.hass, SIGNAL_UPDATED)
+
+    async def _subscribe_switches(self) -> None:
+        """Taster anbinden: Zigbee2MQTT per MQTT, alle anderen per event-Entität."""
+        devices = dr.async_get(self.hass)
+        entities = er.async_get(self.hass)
+        topics: dict[str, str] = {}
+        events: dict[str, tuple[str, str]] = {}
+        for device_id in self.switches:
+            if (device := devices.async_get(device_id)) is None:
+                _LOGGER.warning("%s: Taster %s fehlt", self.entry.title, device_id)
+                continue
+            if any(
+                domain == "mqtt" and str(ident).startswith("zigbee2mqtt_")
+                for domain, ident in device.identifiers
+            ):
+                topics[f"{self._z2m_topic}/{device.name}"] = device_id
+                continue
+            found = sorted(
+                e.entity_id
+                for e in er.async_entries_for_device(entities, device_id)
+                if e.domain == "event"
+            )
+            if not found:
+                _LOGGER.warning(
+                    "%s: %s meldet keine Tastendrücke", self.entry.title, device.name
+                )
+            for number, entity_id in enumerate(found, 1):
+                prefix = f"{number}_" if len(found) > 1 else ""
+                events[entity_id] = (device_id, prefix)
+
+        @callback
+        def event_fired(event: Event[EventStateChangedData]) -> None:
+            self._event_fired(event, *events[event.data["entity_id"]])
+
+        if events:
+            self._unsubs.append(
+                async_track_state_change_event(self.hass, list(events), event_fired)
+            )
+        if topics:
+            from homeassistant.components import mqtt  # noqa: PLC0415
+
+            if not await mqtt.async_wait_for_mqtt_client(self.hass):
+                _LOGGER.error(
+                    "%s: MQTT ist nicht verfügbar, Taster ohne Funktion",
+                    self.entry.title,
+                )
+                return
+            for topic, device_id in topics.items():
+
+                @callback
+                def message(msg: Any, device_id: str = device_id) -> None:
+                    self._mqtt_message(msg, device_id)
+
+                unsub = await mqtt.async_subscribe(self.hass, topic, message)
+                if self.started:
+                    self._unsubs.append(unsub)
+                else:
+                    unsub()
+
+    # ------------------------------------------------------------- Abfragen
+
+    def _is_on(self, entity_id: str) -> bool:
+        return self.hass.states.is_state(entity_id, STATE_ON)
+
+    def _any_on(self) -> bool:
+        return any(self._is_on(light) for light in self.lights)
+
+    @property
+    def has_sensors(self) -> bool:
+        """Ob der Raum überhaupt Melder hat."""
+        return bool(self.motion or self.hold)
+
+    @property
+    def _segment_mode(self) -> SegmentMode:
+        return self.segment.mode if self.segment else SegmentMode.MOTION
+
+    @property
+    def _someone_home(self) -> bool:
+        if not self.persons:
+            return True
+        states = [self.hass.states.get(person) for person in self.persons]
+        # Unbekannt zählt als anwesend: lieber Licht als Dunkelheit
+        return any(s is None or s.state in (STATE_HOME, *_UNKNOWN) for s in states)
+
+    @property
+    def _presence(self) -> bool:
+        return self._someone_home and any(
+            self._is_on(sensor) for sensor in (*self.motion, *self.hold)
+        )
+
+    @property
+    def _enough_motion(self) -> bool:
+        return (
+            bool(self.motion)
+            and self._someone_home
+            and sum(self._is_on(s) for s in self.motion) >= self._min_sensors
+        )
+
+    @property
+    def is_dark(self) -> bool:
+        """Ob es dunkel genug für Licht ist."""
+        if not self._only_dark:
+            return True
+        if self.lux_sensor and (state := self.hass.states.get(self.lux_sensor)):
+            try:
+                lux = float(state.state)
+            except ValueError:
+                pass
+            else:
+                if math.isfinite(lux):
+                    return lux < self.lux_threshold
+        sun = self.hass.states.get("sun.sun")
+        if sun is None or (elevation := sun.attributes.get("elevation")) is None:
+            return True
+        return elevation < DARK_ELEVATION
+
+    @property
+    def _delay(self) -> float:
+        if self.segment and self.segment.delay:
+            return self.segment.delay * 60
+        return self.delay_minutes * 60
+
+    # ------------------------------------------------------------- Zustände
+
+    @callback
+    def _set_mode(self, mode: RoomMode) -> None:
+        """Zustand wechseln, Zeit neu starten."""
+        self._cancel_timer()
+        self.mode = mode
+        self._sync_timer()
+        self._notify()
+
+    @callback
+    def _adopt_lit(self) -> None:
+        """Bereits brennendes Licht nach einem Neustart einordnen."""
+        automatic = self._segment_mode is SegmentMode.ON or self.restored_mode in (
+            RoomMode.AUTO,
+            RoomMode.DIM,
+        )
+        self._set_mode(RoomMode.AUTO if automatic else RoomMode.MANUAL_ON)
+
+    @callback
+    def _evaluate(self) -> None:
+        """Aus dem Ruhezustand heraus prüfen, ob Licht angehen soll."""
+        if not (self.started and self.enabled and self.mode is RoomMode.OFF):
+            return
+        if self._segment_mode is SegmentMode.ON or (
+            self._segment_mode is SegmentMode.MOTION
+            and self._enough_motion
+            and (self._confirmed or not self._confirm)
+            and self.is_dark
+        ):
+            self._apply_segment()
+            self._set_mode(RoomMode.AUTO)
+
+    @callback
+    def _switch_off(self, mode: RoomMode = RoomMode.OFF) -> None:
+        self._turn_off(self.lights)
+        self._set_mode(mode)
+
+    @callback
+    def resume(self) -> None:
+        """Handbetrieb beenden und zurück zur Automatik."""
+        if not self.started:
+            return
+        if self._any_on():
+            if self._segment_mode is not SegmentMode.OFF:
+                self._apply_segment()
+            self._set_mode(RoomMode.AUTO if self.enabled else RoomMode.MANUAL_ON)
+        else:
+            self._set_mode(RoomMode.OFF)
+            self._evaluate()
+
+    @callback
+    def set_enabled(self, enabled: bool) -> None:
+        """Automatik ein- oder ausschalten."""
+        self.enabled = enabled
+        if not self.started:
+            return
+        if enabled:
+            self.resume()
+        else:
+            self._set_mode(RoomMode.MANUAL_ON if self._any_on() else RoomMode.OFF)
+
+    @callback
+    def settings_changed(self) -> None:
+        """Nachlaufzeit oder Schwelle wurde verstellt."""
+        if self.started:
+            if self.mode is not RoomMode.DIM:
+                self._cancel_timer()
+                self._sync_timer()
+            self._evaluate()
+        self._notify()
+
+    # ---------------------------------------------------------------- Zeiten
+
+    @callback
+    def _cancel_timer(self) -> None:
+        if self._timer:
+            self._timer()
+        self._timer = self._timer_kind = self.timer_ends = None
+
+    @callback
+    def _sync_timer(self) -> None:
+        """Den zur Lage passenden Timer starten, weiterlaufen lassen oder stoppen."""
+        want: tuple[str, float] | None = None
+        steady = self._segment_mode is SegmentMode.ON
+        if self.enabled and not self._presence:
+            if self.mode is RoomMode.DIM:
+                want = ("dim", self._warn)
+            elif self.mode is RoomMode.AUTO and not steady:
+                want = ("delay", self._delay if self.has_sensors else 0)
+            elif self.mode is RoomMode.MANUAL_ON and self.has_sensors:
+                if self._segment_mode is SegmentMode.HOLD:
+                    want = ("manual_on", self._delay)
+                elif self._manual_on:
+                    want = ("manual_on", self._manual_on)
+            elif self.mode is RoomMode.MANUAL_OFF and self.has_sensors and not steady:
+                want = ("manual_off", self._manual_off)
+
+        before = self.timer_ends
+        if want is None:
+            self._cancel_timer()
+        elif self._timer_kind != want[0]:
+            self._cancel_timer()
+            self._timer_kind = want[0]
+            self._timer = async_call_later(self.hass, want[1], self._timer_done)
+            self.timer_ends = dt_util.utcnow() + timedelta(seconds=want[1])
+        if self.timer_ends != before:
+            async_dispatcher_send(self.hass, SIGNAL_UPDATED)
+
+    @callback
+    def _timer_done(self, _now: datetime) -> None:
+        kind = self._timer_kind
+        self._timer = self._timer_kind = self.timer_ends = None
+        if kind == "manual_off":
+            self._set_mode(RoomMode.OFF)
+            self._evaluate()
+        elif kind == "manual_on" and self._segment_mode is SegmentMode.ON:
+            self.resume()
+        elif kind == "delay" and self.has_sensors and self._warn and self._dim():
+            self._set_mode(RoomMode.DIM)
+        else:
+            self._switch_off()
+
+    # -------------------------------------------------------------- Zeitplan
+
+    @callback
+    def _load_segment(self) -> None:
+        now = dt_util.utcnow()
+        self.segment, self.next_segment, self.next_start = resolve(
+            self.hass, self.segments, now
+        )
+        if self._schedule_timer:
+            self._schedule_timer()
+            self._schedule_timer = None
+        if self.next_start:
+            # Spätestens täglich neu rechnen, falls sich Uhr oder Standort ändern
+            when = min(self.next_start, now + timedelta(days=1))
+            self._schedule_timer = async_track_point_in_utc_time(
+                self.hass, self._schedule_due, when
+            )
+
+    @callback
+    def _schedule_due(self, _now: datetime) -> None:
+        self._schedule_timer = None
+        before = self.segment
+        self._load_segment()
+        if self.segment != before:
+            self._segment_started(before)
+        self._notify()
+
+    @callback
+    def _segment_started(self, before: Segment | None) -> None:
+        if not self.enabled:
+            return
+        mode = self._segment_mode
+        if self.mode in (RoomMode.AUTO, RoomMode.DIM):
+            if mode is SegmentMode.ON or (
+                self._presence and mode is not SegmentMode.OFF
+            ):
+                self._apply_segment()
+                self._set_mode(RoomMode.AUTO)
+        elif self.mode is RoomMode.MANUAL_OFF:
+            was_on = before is not None and before.mode is SegmentMode.ON
+            if was_on or not self.has_sensors:
+                self._set_mode(RoomMode.OFF)
+        elif self.mode is RoomMode.MANUAL_ON and not self.has_sensors:
+            if mode is SegmentMode.ON:
+                self.resume()
+            elif mode is SegmentMode.OFF:
+                self._switch_off()
+        self._sync_timer()
+        self._evaluate()
+
+    # --------------------------------------------------------------- Melder
+
+    @callback
+    def _motion_changed(
+        self, _event: Event[EventStateChangedData] | None = None
+    ) -> None:
+        if self._enough_motion:
+            if self._confirm and not self._confirmed and not self._confirm_timer:
+                self._confirm_timer = async_call_later(
+                    self.hass, self._confirm, self._motion_confirmed
+                )
+        else:
+            self._confirmed = False
+            if self._confirm_timer:
+                self._confirm_timer()
+                self._confirm_timer = None
+
+        if self.mode is RoomMode.DIM and self._presence:
+            self._apply_segment()
+            self._set_mode(RoomMode.AUTO)
+        self._sync_timer()
+        self._evaluate()
+
+    @callback
+    def _motion_confirmed(self, _now: datetime) -> None:
+        self._confirm_timer = None
+        self._confirmed = True
+        self._evaluate()
+
+    @callback
+    def _environment_changed(self, event: Event[EventStateChangedData]) -> None:
+        if event.data["entity_id"] in self.persons:
+            self._motion_changed()
+        else:
+            self._evaluate()
+
+    # --------------------------------------------------------------- Taster
+
+    @callback
+    def _mqtt_message(self, msg: Any, device_id: str) -> None:
+        if msg.retain:
+            return
+        try:
+            payload = json.loads(msg.payload)
+        except ValueError:
+            return
+        action = payload.get("action") if isinstance(payload, dict) else None
+        if isinstance(action, str):
+            self._button(device_id, action)
+
+    @callback
+    def _event_fired(
+        self, event: Event[EventStateChangedData], device_id: str, prefix: str
+    ) -> None:
+        old, new = event.data["old_state"], event.data["new_state"]
+        # Neu hinzugekommen oder wieder erreichbar ist kein Tastendruck
+        if new is None or old is None or old.state == STATE_UNAVAILABLE:
+            return
+        if new.state in _UNKNOWN or new.state == old.state:
+            return
+        if event_type := new.attributes.get("event_type"):
+            self._button(device_id, f"{prefix}{event_type}")
+
+    def button_command(self, device_id: str, action: str) -> str:
+        """Wirksame Belegung einer Taste."""
+        custom = self.button_map.get(device_id, {}).get(action)
+        return custom or parse_action(action) or Command.NONE
+
+    @callback
+    def _button(self, device_id: str, action: str) -> None:
+        if not is_press(action):
+            return
+        seen = self.seen.setdefault(device_id, [])
+        if action not in seen:
+            seen.append(action)
+        self.last_press = {
+            "device_id": device_id,
+            "action": action,
+            "at": dt_util.utcnow().isoformat(),
+        }
+        command = self.button_command(device_id, action)
+        _LOGGER.debug("%s: Taste %r -> %s", self.entry.title, action, command)
+        if command.startswith(LIGHT_PREFIX):
+            self._toggle_light(command.removeprefix(LIGHT_PREFIX))
+        else:
+            self.handle_command(Command(command))
+        async_dispatcher_send(self.hass, SIGNAL_UPDATED)
+
+    @callback
+    def _toggle_light(self, light: str) -> None:
+        """Eine einzelne Lampe umschalten."""
+        if light not in self.lights:
+            return
+        if self._expected.get(light):
+            self._turn_off([light])
+        else:
+            segment = self.segment
+            self._turn_on(
+                [light],
+                segment.brightness if segment else 100,
+                segment.kelvin if segment else None,
+            )
+        lit = any(self._expected.values())
+        self._set_mode(RoomMode.MANUAL_ON if lit else RoomMode.MANUAL_OFF)
+
+    @callback
+    def handle_command(self, command: Command) -> None:
+        """Tastendruck ausführen."""
+        lit = any(self._expected.values())
+        if command is Command.TOGGLE:
+            command = Command.OFF if lit else Command.ON
+        if command is Command.NONE:
+            return
+        if command is Command.ALL_OFF:
+            for entry in self.hass.config_entries.async_loaded_entries(DOMAIN):
+                entry.runtime_data.handle_command(Command.OFF)
+        elif command is Command.FULL:
+            self._turn_on(self.lights, 100, None)
+            self._set_mode(RoomMode.MANUAL_ON)
+        elif command is Command.RESUME:
+            self.resume()
+        elif command is Command.OFF:
+            self._switch_off(RoomMode.MANUAL_OFF)
+        elif command is Command.ON or not lit:
+            if lit and self.mode is RoomMode.MANUAL_ON:
+                self._turn_on(self.lights, 100, None)
+            else:
+                self._apply_segment()
+            self._set_mode(RoomMode.MANUAL_ON)
+        else:
+            self._step(15 if command is Command.BRIGHTER else -15)
+            self._set_mode(RoomMode.MANUAL_ON)
+
+    # -------------------------------------------------------------- Lichter
+
+    @callback
+    def _light_changed(self, event: Event[EventStateChangedData]) -> None:
+        """Eigene Befehle von Handbedienung unterscheiden."""
+        light = event.data["entity_id"]
+        old, new = event.data["old_state"], event.data["new_state"]
+        if new is None or new.state in _UNKNOWN:
+            return
+        is_on = new.state == STATE_ON
+        expected = self._expected.get(light)
+        returned = old is None or old.state in _UNKNOWN
+
+        if expected is None:
+            self._expected[light] = is_on
+            if is_on and self.mode is RoomMode.OFF:
+                self._adopt_lit()
+            return
+
+        # Eigene Befehle tragen nie eine Benutzer-ID
+        by_user = new.context.user_id is not None
+        if is_on == expected:
+            self._pending.discard(light)
+            if returned or not is_on:
+                return
+            jumped = self._brightness_jumped(old, new) and not self._grace_timer
+            touched = by_user and old.attributes != new.attributes
+            if jumped or touched:
+                self._set_mode(RoomMode.MANUAL_ON)
+            return
+
+        if self._grace_timer and not by_user:
+            return  # Wird nach der Schonfrist in _grace_over beurteilt
+        self._expected[light] = is_on
+        self._pending.discard(light)
+        if returned and not is_on:
+            if not self._any_on() and self.mode in _LIT:
+                self._set_mode(RoomMode.OFF)
+            return
+        self._manual_change()
+
+    @callback
+    def _manual_change(self) -> None:
+        self._set_mode(RoomMode.MANUAL_ON if self._any_on() else RoomMode.MANUAL_OFF)
+
+    @staticmethod
+    def _brightness_jumped(old: State, new: State) -> bool:
+        before = old.attributes.get(ATTR_BRIGHTNESS)
+        after = new.attributes.get(ATTR_BRIGHTNESS)
+        return before is not None and after is not None and abs(after - before) > 25
+
+    @callback
+    def _start_grace(self, transition: float) -> None:
+        if self._grace_timer:
+            self._grace_timer()
+        self._grace_timer = async_call_later(
+            self.hass, GRACE_SECONDS + transition, self._grace_over
+        )
+
+    @callback
+    def _grace_over(self, _now: datetime) -> None:
+        """Nach eigenen Befehlen prüfen, ob die Lampen tun, was sie sollen."""
+        self._grace_timer = None
+        manual = False
+        retry: list[str] = []
+        for light, expected in self._expected.items():
+            state = self.hass.states.get(light)
+            if state is None or state.state in _UNKNOWN or expected is None:
+                continue
+            is_on = state.state == STATE_ON
+            if is_on == expected:
+                continue
+            if light not in self._pending:
+                # Hatte schon reagiert und wurde danach umgeschaltet
+                manual = True
+                self._expected[light] = is_on
+            elif not expected:
+                retry.append(light)
+            else:
+                self._expected[light] = False
+        self._pending.clear()
+        if retry:
+            _LOGGER.debug("%s: nochmal aus: %s", self.entry.title, retry)
+            self._call("turn_off", retry, {})
+        if manual:
+            self._manual_change()
+
+    @callback
+    def _apply_segment(self) -> None:
+        """Licht passend zum aktuellen Zeitabschnitt einschalten."""
+        segment = self.segment
+        chosen = [x for x in self.lights if segment and x in segment.lights]
+        targets = chosen or self.lights
+        self._turn_on(
+            targets,
+            segment.brightness if segment else 100,
+            segment.kelvin if segment else None,
+        )
+        self._turn_off([x for x in self.lights if x not in targets])
+
+    @callback
+    def _turn_on(self, lights: list[str], brightness: int, kelvin: int | None) -> None:
+        data: dict[str, Any] = {ATTR_BRIGHTNESS_PCT: brightness}
+        if kelvin:
+            data[ATTR_COLOR_TEMP_KELVIN] = kelvin
+        self._command(lights, True, data)
+
+    @callback
+    def _turn_off(self, lights: list[str]) -> None:
+        lights = [x for x in lights if self._is_on(x) or self._expected.get(x)]
+        if lights:
+            self._command(lights, False, {})
+
+    @callback
+    def _command(self, lights: list[str], on: bool, data: dict[str, Any]) -> None:
+        for light in lights:
+            self._expected[light] = on
+            if self._is_on(light) == on:
+                self._pending.discard(light)
+            else:
+                self._pending.add(light)
+        self._start_grace(self._transition)
+        self._call("turn_on" if on else "turn_off", lights, data)
+
+    @callback
+    def _call(self, service: str, lights: list[str], data: dict[str, Any]) -> None:
+        context = Context()
+        for domain in ("light", "switch"):
+            ids = [x for x in lights if x.startswith(f"{domain}.")]
+            if not ids:
+                continue
+            payload: dict[str, Any] = {ATTR_ENTITY_ID: ids}
+            if domain == "light":
+                payload |= data
+                if self._transition:
+                    payload[ATTR_TRANSITION] = self._transition
+            self.entry.async_create_task(
+                self.hass,
+                self.hass.services.async_call(
+                    domain, service, payload, blocking=False, context=context
+                ),
+            )
+
+    def _brightness(self, light: str) -> int | None:
+        """Helligkeit in Prozent, None wenn aus oder nicht dimmbar."""
+        state = self.hass.states.get(light)
+        if state is None or state.state != STATE_ON:
+            return None
+        value = state.attributes.get(ATTR_BRIGHTNESS)
+        return None if value is None else round(value / 255 * 100)
+
+    @callback
+    def _dim(self) -> bool:
+        """Vorwarnung vor dem Ausschalten. False, wenn nichts dimmbar ist."""
+        dimmed = False
+        for light in self.lights:
+            if (level := self._brightness(light)) is not None and level > 2:
+                self._command([light], True, {ATTR_BRIGHTNESS_PCT: max(1, level // 3)})
+                dimmed = True
+        return dimmed
+
+    @callback
+    def _step(self, step: int) -> None:
+        for light in self.lights:
+            if (level := self._brightness(light)) is not None:
+                target = min(100, max(3, level + step))
+                self._command([light], True, {ATTR_BRIGHTNESS_PCT: target})
