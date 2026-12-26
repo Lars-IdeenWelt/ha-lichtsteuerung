@@ -15,10 +15,10 @@
     "sun",
     "websocket_api"
   ],
-  "documentation": "https://github.com/Lars-IdeenWelt/lichtsteuerung",
+  "documentation": "https://github.com/Lars-IdeenWelt/ha-Lichtsteuerung",
   "integration_type": "service",
   "iot_class": "calculated",
-  "issue_tracker": "https://github.com/Lars-IdeenWelt/lichtsteuerung/issues",
+  "issue_tracker": "https://github.com/Lars-IdeenWelt/ha-Lichtsteuerung/issues",
   "requirements": [],
-  "version": "0.2.1"
+  "version": "0.2.2"
 }

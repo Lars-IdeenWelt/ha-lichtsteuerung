@@ -1,3 +1,5 @@
+<img src="custom_components/lichtsteuerung/brand/icon.png" alt="" width="96">
+
 # Lichtsteuerung für Home Assistant
 
 Verbindet Lichter, Bewegungsmelder und Schalter raumweise, mit Zeitplan und Haustier-Filtern.
@@ -10,7 +12,7 @@ Benötigt Home Assistant 2026.10 oder neuer.
 Mit HACS:
 
 1. **HACS → Menü oben rechts → Benutzerdefinierte Repositories**
-2. `https://github.com/Lars-IdeenWelt/lichtsteuerung` eintragen, Typ **Integration**, hinzufügen.
+2. `https://github.com/Lars-IdeenWelt/ha-Lichtsteuerung` eintragen, Typ **Integration**, hinzufügen.
 3. „Lichtsteuerung“ öffnen, herunterladen und Home Assistant neu starten.
 4. **Einstellungen → Geräte & Dienste → Integration hinzufügen → Lichtsteuerung**.
    Für jeden Raum einmal wiederholen.
@@ -85,3 +87,7 @@ jeder erkannte Tastendruck im Protokoll.
 pip install pytest-homeassistant-custom-component paho-mqtt
 python -m pytest
 ```
+
+## Lizenz
+
+[MIT](LICENSE)
