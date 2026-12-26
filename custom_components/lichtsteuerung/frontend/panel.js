@@ -72,7 +72,7 @@ const CSS = `
   --line:var(--divider-color); --soft:var(--secondary-text-color); --accent:var(--primary-color); --night:#2b3140; }
 * { box-sizing:border-box; }
 header { position:sticky; top:0; z-index:2; display:flex; align-items:center; gap:8px; height:var(--header-height,56px); padding:0 12px;
-  background:var(--app-header-background-color,var(--primary-color)); color:var(--app-header-text-color,#fff); }
+  background:var(--header-surface,var(--app-header-background-color,var(--primary-color))); color:var(--app-header-text-color,#fff); }
 header h1 { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin:0 0 0 4px; font-size:20px; font-weight:400; }
 button { font:inherit; color:inherit; cursor:pointer; }
 button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible, .sw input:focus-visible + i { outline:2px solid var(--accent); outline-offset:2px; }
@@ -81,7 +81,9 @@ header button, header a { display:flex; align-items:center; gap:6px; min-height:
 header button:focus-visible, header a:focus-visible { outline-color:currentColor; }
 main { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr)); gap:16px; align-items:start; max-width:1400px; margin:0 auto; padding:16px; }
 .card { background:var(--ha-card-background,var(--card-background-color)); border:1px solid var(--ha-card-border-color,var(--line));
-  border-radius:var(--ha-card-border-radius,12px); padding:16px; }
+  border-radius:var(--ha-card-border-radius,12px); box-shadow:var(--ha-card-box-shadow,none); backdrop-filter:var(--ha-card-backdrop-filter,none); padding:16px; }
+:host(.glass) { --line:color-mix(in srgb, var(--primary-text-color) 22%, transparent); }
+:host(.glass) .card { border:1px solid color-mix(in srgb, var(--primary-text-color) 18%, transparent); }
 .head { display:flex; align-items:flex-start; gap:12px; }
 .head h2 { margin:0; font-size:18px; font-weight:500; overflow-wrap:anywhere; }
 .head > div { flex:1; min-width:0; }
@@ -132,7 +134,7 @@ button.seg:hover { background:var(--secondary-background-color); }
 .empty { grid-column:1/-1; text-align:center; padding:48px 16px; }
 .empty a { color:var(--accent); }
 dialog { width:min(520px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); padding:0; border:0; border-radius:16px; color:var(--primary-text-color);
-  background:var(--ha-card-background,var(--card-background-color)); overflow:auto; }
+  background:var(--surface); overflow:auto; }
 dialog::backdrop { background:rgba(0,0,0,.5); }
 dialog form { padding:20px; display:grid; gap:16px; }
 dialog h2 { margin:0; font-size:20px; font-weight:500; }
@@ -142,14 +144,17 @@ input[type=text], input[type=time], input[type=number] { font:inherit; width:100
 input[type=range] { width:100%; height:32px; accent-color:var(--accent); }
 .opt { display:flex; gap:10px; align-items:center; min-height:40px; cursor:pointer; }
 .opt input { width:20px; height:20px; margin:0; accent-color:var(--accent); flex:none; }
+details summary { cursor:pointer; min-height:32px; color:var(--soft); }
+details ul { margin:4px 0 0; padding-left:20px; color:var(--soft); columns:2; }
+@media (max-width:600px) { details ul { columns:1; } }
 .opt:has(input:disabled) { opacity:.6; cursor:default; }
 .opt small { display:block; color:var(--soft); font-size:12px; }
 .press { display:flex; align-items:center; gap:12px; min-height:52px; padding:4px 8px; border-radius:8px; }
 .press span { flex:1; } .press.hot { background:color-mix(in srgb, var(--accent) 18%, transparent); }
-select { font:inherit; min-height:44px; max-width:60%; padding:0 10px; border:1px solid var(--soft); border-radius:8px; color:inherit; background:var(--card-background-color); }
+select { font:inherit; min-height:44px; max-width:60%; padding:0 10px; border:1px solid var(--soft); border-radius:8px; color:inherit; background:var(--surface); }
 h3 { margin:12px 0 4px; font-size:16px; font-weight:500; }
 .foot { position:sticky; bottom:0; display:flex; gap:8px; padding:12px 0; margin-bottom:-20px; background:inherit; }
-dialog form, .foot { background:var(--ha-card-background,var(--card-background-color)); }
+dialog form, .foot { background:var(--surface); }
 .err { color:var(--error-color); } .err:empty { display:none; }
 [hidden] { display:none !important; }
 #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); padding:12px 20px; border-radius:8px; background:#323232; color:#fff; z-index:9; }
@@ -168,7 +173,9 @@ class LichtsteuerungPanel extends HTMLElement {
   }
 
   set hass(hass) {
+    const themes = this._hass?.themes;
     this._hass = hass;
+    if (themes !== hass.themes) requestAnimationFrame(() => this._surfaces());
     if (this._menu) this._menu.hass = hass;
     if (this.isConnected) this._start();
     this._render();
@@ -182,6 +189,7 @@ class LichtsteuerungPanel extends HTMLElement {
   connectedCallback() {
     if (!this._built) this._build();
     if (this._hass) this._start();
+    this._surfaces();
     this._tick = setInterval(() => this._everySecond(), 1000);
   }
 
@@ -261,6 +269,44 @@ class LichtsteuerungPanel extends HTMLElement {
       this._render();
       return false;
     }
+  }
+
+  // Manche Designs haben durchsichtige Karten. Fenster und Kopfzeile brauchen
+  // trotzdem eine deckende Farbe, auf der die Schrift lesbar ist.
+  _surfaces() {
+    if (!this._built || !this.isConnected) return;
+    const probe = document.createElement("i");
+    this.shadowRoot.append(probe);
+    const context = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
+    const rgba = (name) => {
+      probe.style.backgroundColor = `var(${name})`;
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = getComputedStyle(probe).backgroundColor;
+      context.fillRect(0, 0, 1, 1);
+      return [...context.getImageData(0, 0, 1, 1).data];
+    };
+    const luminance = (color) => {
+      const [red, green, blue] = color.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    };
+    const pick = (names, textName) => {
+      const text = luminance(rgba(textName));
+      for (const name of names) {
+        const color = rgba(name);
+        const light = luminance(color);
+        const contrast = (Math.max(light, text) + 0.05) / (Math.min(light, text) + 0.05);
+        if (color[3] > 250 && contrast >= 3) return `rgb(${color.slice(0, 3).join(",")})`;
+      }
+      return text > 0.4 ? "#1f232b" : "#ffffff";
+    };
+    const cards = ["--ha-card-background", "--card-background-color"];
+    const page = ["--primary-background-color", "--secondary-background-color"];
+    this.style.setProperty("--surface", pick([...cards, ...page], "--primary-text-color"));
+    const header = getComputedStyle(this).getPropertyValue("--app-header-text-color").trim() ? "--app-header-text-color" : "--primary-text-color";
+    this.style.setProperty("--header-surface", pick(["--app-header-background-color", ...page], header));
+    const card = cards.map(rgba).find((color, i) => getComputedStyle(this).getPropertyValue(cards[i]).trim());
+    this.classList.toggle("glass", !card || card[3] < 128);
+    probe.remove();
   }
 
   _toast(text) {
@@ -501,6 +547,7 @@ class LichtsteuerungPanel extends HTMLElement {
   // ------------------------------------------------------------ Dialoge
 
   _show(html, onSubmit) {
+    this._surfaces();
     this._dialog.innerHTML = `<form method="dialog" novalidate>${html}</form>`;
     const form = this._dialog.querySelector("form");
     form.addEventListener("submit", (ev) => {
@@ -640,7 +687,7 @@ class LichtsteuerungPanel extends HTMLElement {
     const form = this._show(
       `<h2>Räume aus Home Assistant</h2>
       <div>${rows.join("") || `<p class="soft">In Home Assistant gibt es noch keine Bereiche.</p>`}</div>
-      ${loose.length ? `<div class="soft">Lichter ohne Bereich in Home Assistant: ${esc(loose.map((l) => this._name(l)).join(", "))}</div>` : ""}
+      ${loose.length ? `<details><summary>${loose.length === 1 ? "1 Licht hat" : `${loose.length} Lichter haben`} in Home Assistant noch keinen Bereich</summary><ul>${loose.map((l) => `<li>${esc(this._name(l))}</li>`).join("")}</ul></details>` : ""}
       <div class="row" style="margin:0"><button type="button" class="btn" data-go="/config/areas/dashboard">Bereiche bearbeiten</button>
         <button type="button" class="btn" data-go="${SETUP_URL}">Weitere Einstellungen</button></div>
       <div class="err" role="alert"></div>
