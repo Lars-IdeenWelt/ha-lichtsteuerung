@@ -85,6 +85,43 @@ async def test_scan(home):
     assert found[None].lights == ["light.lose_light"]
 
 
+async def test_flow_over_http_with_unusual_devices(home, hass_client):
+    """Die Einrichtung öffnet sich auch mit ungewöhnlichen Geräten."""
+    hass = home.hass
+    devices = dr.async_get(hass)
+    for number, identifiers in enumerate(
+        ({("alt", "bus", "7")}, {("allein",)}, {("zahl", 5)}, set())
+    ):
+        device = devices.async_get_or_create(
+            config_entry_id=home.entry.entry_id,
+            identifiers=identifiers,
+            connections={("mac", f"00:00:00:00:00:0{number}")},
+        )
+        er.async_get(hass).async_get_or_create(
+            "sensor",
+            "alt",
+            f"x{number}",
+            device_id=device.id,
+            original_device_class="battery",
+            config_entry=home.entry,
+        )
+    assert await async_setup_component(hass, DOMAIN, {})
+    client = await hass_client()
+    url = "/api/config/config_entries/flow"
+    response = await client.post(url, json={"handler": DOMAIN})
+    assert response.status == 200, await response.text()
+    flow = await response.json()
+    assert flow["type"] == "menu"
+    for step in ("areas", "manual"):
+        if step == "manual":
+            flow = await (await client.post(url, json={"handler": DOMAIN})).json()
+        response = await client.post(
+            f"{url}/{flow['flow_id']}", json={"next_step_id": step}
+        )
+        assert response.status == 200, await response.text()
+        assert (await response.json())["step_id"] == step
+
+
 async def test_flow_creates_all_areas(home):
     flow = home.hass.config_entries.flow
     result = await flow.async_init(DOMAIN, context={"source": "user"})

@@ -45,8 +45,11 @@ def _class(entry: er.RegistryEntry) -> str | None:
 def is_z2m(device: dr.DeviceEntry) -> bool:
     """Ob das Gerät aus Zigbee2MQTT stammt."""
     return any(
-        domain == "mqtt" and str(ident).startswith("zigbee2mqtt_")
-        for domain, ident in device.identifiers
+        # Manche Integrationen vergeben Kennungen mit mehr oder weniger als zwei Teilen
+        len(identifier) == 2
+        and identifier[0] == "mqtt"
+        and str(identifier[1]).startswith("zigbee2mqtt_")
+        for identifier in device.identifiers
     )
 
 
