@@ -906,12 +906,13 @@ class LichtsteuerungPanel extends HTMLElement {
       ? [
           room.area_id ? go("devices", "mdi:devices", "Geräte", "Lichter, Melder und Taster in diesem Raum") : "",
           room.switches.length ? go("buttons", "mdi:gesture-tap-button", "Tasten belegen", esc(room.switches.map((s) => s.name).join(", "))) : "",
-          go("setup", "mdi:cog-outline", "Weitere Einstellungen", "Haustier-Filter, Personen, Handbetrieb, Raum löschen"),
+          go("setup", "mdi:cog-outline", "Weitere Einstellungen", "Haustier-Filter, Personen, Handbetrieb"),
         ].join("")
       : "";
     const panes = [];
     if (steps) panes.push(["steps", "box pad", steps]);
     if (links) panes.push(["links", "box pad", links]);
+    if (this._admin) panes.push(["remove", "", `<button class="btn danger" data-key="remove" data-act="remove"><ha-icon icon="mdi:delete-outline"></ha-icon>Raum löschen</button>`]);
     if (!panes.length) panes.push(["none", "box pad", `<p class="soft" style="margin:0">Hier kann nur ein Administrator etwas ändern.</p>`]);
     return panes;
   }
@@ -1000,6 +1001,7 @@ class LichtsteuerungPanel extends HTMLElement {
     else if (act === "devices") this._devices(room);
     else if (act === "pick") this._pick(room);
     else if (act === "setup") this._go(SETUP_URL);
+    else if (act === "remove") this._remove(room);
   }
 
   _step(room, key, dir) {
@@ -1176,6 +1178,23 @@ class LichtsteuerungPanel extends HTMLElement {
       if (await this._send("segment/delete", { entry_id: room.entry_id, segment_id: segment.segment_id })) this._dialog.close();
     });
     update();
+  }
+
+  _remove(room) {
+    const form = this._show(
+      `<h2>${esc(room.title)} löschen?</h2>
+      <p style="margin:0">Zeitplan, Tastenbelegung und Einstellungen dieses Raums gehen verloren. Lampen, Melder und Taster bleiben in Home Assistant und schalten hier nicht mehr automatisch.</p>
+      ${room.area_id ? `<label class="opt"><input type="checkbox" name="area"><span>Auch den Bereich in Home Assistant löschen<small>Seine Geräte haben danach keinen Bereich mehr</small></span></label>` : ""}
+      <div class="foot"><span class="grow"></span><button type="button" class="btn" data-close>Abbrechen</button><button class="btn danger">Raum löschen</button></div>`,
+      async () => {
+        const delete_area = Boolean(form.elements.area?.checked);
+        if (!(await this._send("room/delete", { entry_id: room.entry_id, delete_area }))) return;
+        this._dialog.close();
+        this._tab = "light";
+        this._go("/lichtsteuerung");
+        this._toast(`${room.title} ist gelöscht`);
+      }
+    );
   }
 
   async _areas() {

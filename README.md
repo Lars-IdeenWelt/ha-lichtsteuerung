@@ -44,7 +44,8 @@ Helligkeit. Ein Tipp auf den Raum öffnet drei Reiter:
 - **Licht:** alle Lampen zusammen oder einzeln, mit Helligkeit, Weißton, Farbe und Effekten, je nachdem was die Lampe kann.
   „Licht so merken“ übernimmt die aktuelle Einstellung in den laufenden Eintrag des Zeitplans.
 - **Zeitplan:** wann welche Einstellung gilt.
-- **Einstellungen:** Nachlaufzeit, Geräte und Tasten.
+- **Einstellungen:** Nachlaufzeit, Geräte, Tasten und Raum löschen. Der Bereich in Home Assistant bleibt dabei erhalten,
+  außer du wählst ihn zum Löschen mit aus.
 
 Alle Benutzer können Licht, Automatik und Nachlaufzeit bedienen. Zeitplan, Geräte und Tasten ändern nur Administratoren.
 

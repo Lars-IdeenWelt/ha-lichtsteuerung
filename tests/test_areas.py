@@ -267,6 +267,33 @@ async def test_create_area_and_assign(home, room, hass_ws_client):
     assert not (await call("assign", items={"light.spiegel_light": "weg"}))["success"]
 
 
+async def test_delete_room(home, room, hass_ws_client):
+    """Der Bereich bleibt, außer er soll ausdrücklich mit weg."""
+    hass, areas = home.hass, ar.async_get(home.hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    client = await hass_ws_client(hass)
+
+    async def call(kind, **data):
+        await client.send_json_auto_id({"type": f"{DOMAIN}/{kind}", **data})
+        msg = await client.receive_json()
+        await hass.async_block_till_done()
+        return msg
+
+    for delete_area in (False, True):
+        assert (await call("areas/setup", area_ids=[home.flur]))["success"]
+        (entry,) = hass.config_entries.async_entries(DOMAIN)
+        room.entry = entry
+        lights = entry.runtime_data.lights
+        msg = await call(
+            "room/delete", entry_id=entry.entry_id, delete_area=delete_area
+        )
+        assert msg["success"], msg
+        assert not hass.config_entries.async_entries(DOMAIN)
+        assert (areas.async_get_area(home.flur) is None) is delete_area
+        assert all(er.async_get(hass).async_get(light) for light in lights)
+    assert not (await call("room/delete", entry_id="weg"))["success"]
+
+
 async def test_existing_room_is_linked(home, room, hass_ws_client):
     assert await async_setup_component(home.hass, DOMAIN, {})
     await room.setup([("Mein Plan", {"time": "07:00:00"})])

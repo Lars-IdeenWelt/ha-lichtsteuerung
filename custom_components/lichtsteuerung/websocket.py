@@ -99,6 +99,7 @@ def async_register_commands(hass: HomeAssistant) -> None:
         ws_create_area,
         ws_outside,
         ws_swap_white,
+        ws_remove,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -672,4 +673,25 @@ def ws_swap_white(hass, connection, msg) -> None:
     hass.config_entries.async_update_entry(
         entry, options={**entry.options, CONF_SWAP_WHITE: sorted(lights)}
     )
+    connection.send_result(msg["id"])
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/room/delete",
+        vol.Required("entry_id"): str,
+        vol.Optional("delete_area", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_remove(hass, connection, msg) -> None:
+    """Raum entfernen, auf Wunsch samt Bereich in Home Assistant."""
+    if (entry := _find(hass, connection, msg)) is None:
+        return
+    area_id = entry.options.get(CONF_AREA)
+    await hass.config_entries.async_remove(entry.entry_id)
+    registry = ar.async_get(hass)
+    if msg["delete_area"] and area_id and registry.async_get_area(area_id):
+        registry.async_delete(area_id)
     connection.send_result(msg["id"])
