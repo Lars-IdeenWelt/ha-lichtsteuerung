@@ -7,19 +7,28 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigSubentry
+from homeassistant.config_entries import (
+    SOURCE_SYSTEM,
+    ConfigEntry,
+    ConfigEntryState,
+    ConfigSubentry,
+)
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
+from .areas import found_in_area, scan
 from .buttons import LIGHT_PREFIX, Command
 from .const import (
+    CONF_AREA,
     CONF_BRIGHTNESS,
     CONF_BUTTONS,
     CONF_DAYS,
     CONF_DELAY,
+    CONF_EXCLUDE,
     CONF_KELVIN,
     CONF_LIGHTS,
     CONF_MODE,
@@ -68,6 +77,9 @@ def async_register_commands(hass: HomeAssistant) -> None:
         ws_delete,
         ws_copy,
         ws_button,
+        ws_areas,
+        ws_setup,
+        ws_exclude,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -93,12 +105,32 @@ def _switches(hass: HomeAssistant, ctl: RoomController) -> list[dict[str, Any]]:
     return result
 
 
+def _device_name(hass: HomeAssistant, device_id: str) -> str:
+    device = dr.async_get(hass).async_get(device_id)
+    return (device.name_by_user or device.name or "") if device else ""
+
+
+def _found(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
+    found = found_in_area(hass, entry.options)
+    return {
+        "lights": found.lights,
+        "motion": found.motion,
+        "lux": found.lux,
+        "switches": [
+            {"device_id": x, "name": _device_name(hass, x)} for x in found.switches
+        ],
+    }
+
+
 def _room(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
     ctl = entry.runtime_data
     following = ctl.next_segment
     return {
         "entry_id": entry.entry_id,
         "title": entry.title,
+        "area_id": entry.options.get(CONF_AREA),
+        "found": _found(hass, entry),
+        "exclude": entry.options.get(CONF_EXCLUDE, []),
         "mode": ctl.mode.value,
         "enabled": ctl.enabled,
         "timer_ends": ctl.timer_ends.isoformat() if ctl.timer_ends else None,
@@ -334,5 +366,91 @@ def ws_button(hass, connection, msg) -> None:
     buttons.setdefault(msg["device_id"], {})[msg["action"]] = command
     hass.config_entries.async_update_entry(
         entry, options={**entry.options, CONF_BUTTONS: buttons}
+    )
+    connection.send_result(msg["id"])
+
+
+def _same_name(hass: HomeAssistant, name: str) -> ConfigEntry | None:
+    """Von Hand angelegter Raum, der wie der Bereich heißt."""
+    return next(
+        (
+            entry
+            for entry in hass.config_entries.async_entries(DOMAIN)
+            if not entry.options.get(CONF_AREA)
+            and entry.title.casefold() == name.casefold()
+        ),
+        None,
+    )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/areas"})
+@callback
+def ws_areas(hass, connection, msg) -> None:
+    """Bereiche von Home Assistant mit ihren Geräten."""
+    found = scan(hass)
+    used = {
+        entry.options.get(CONF_AREA)
+        for entry in hass.config_entries.async_entries(DOMAIN)
+    }
+    areas = []
+    for area in ar.async_get(hass).async_list_areas():
+        devices = found.get(area.id)
+        areas.append(
+            {
+                "area_id": area.id,
+                "name": area.name,
+                "lights": len(devices.lights) if devices else 0,
+                "motion": len(devices.motion) if devices else 0,
+                "switches": len(devices.switches) if devices else 0,
+                "used": area.id in used,
+                "links": _same_name(hass, area.name) is not None,
+            }
+        )
+    areas.sort(key=lambda area: area["name"].casefold())
+    loose = found[None].lights if None in found else []
+    connection.send_result(msg["id"], {"areas": areas, "loose_lights": loose})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/areas/setup",
+        vol.Required("area_ids"): [str],
+    }
+)
+@websocket_api.async_response
+async def ws_setup(hass, connection, msg) -> None:
+    """Bereiche als Räume anlegen oder gleichnamige Räume verknüpfen."""
+    registry = ar.async_get(hass)
+    for area_id in dict.fromkeys(msg["area_ids"]):
+        if (area := registry.async_get_area(area_id)) is None:
+            continue
+        if entry := _same_name(hass, area.name):
+            hass.config_entries.async_update_entry(
+                entry, options={**entry.options, CONF_AREA: area_id}
+            )
+        else:
+            await hass.config_entries.flow.async_init(
+                DOMAIN, context={"source": SOURCE_SYSTEM}, data={CONF_AREA: area_id}
+            )
+    connection.send_result(msg["id"])
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/exclude",
+        vol.Required("entry_id"): str,
+        vol.Required("exclude"): [str],
+    }
+)
+@callback
+def ws_exclude(hass, connection, msg) -> None:
+    """Gefundene Geräte abwählen."""
+    if (entry := _find(hass, connection, msg)) is None:
+        return
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, CONF_EXCLUDE: msg["exclude"]}
     )
     connection.send_result(msg["id"])

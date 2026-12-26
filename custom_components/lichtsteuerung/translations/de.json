@@ -3,7 +3,22 @@
   "config": {
     "step": {
       "user": {
-        "title": "Raum anlegen",
+        "title": "Räume anlegen",
+        "description": "Home Assistant kennt deine Räume schon. Lichter, Melder und Taster werden daraus übernommen.",
+        "menu_options": {
+          "areas": "Räume aus Home Assistant übernehmen",
+          "manual": "Raum von Hand anlegen"
+        }
+      },
+      "areas": {
+        "title": "Räume übernehmen",
+        "description": "Alle Bereiche, in denen Lichter gefunden wurden.",
+        "data": {
+          "area_id": "Räume"
+        }
+      },
+      "manual": {
+        "title": "Raum von Hand anlegen",
         "description": "Wähle aus, was zu diesem Raum gehört.",
         "data": {
           "name": "Name des Raums",
@@ -44,7 +59,12 @@
       }
     },
     "error": {
-      "no_lights": "Bitte mindestens ein Licht auswählen."
+      "no_lights": "Bitte mindestens ein Licht auswählen.",
+      "no_areas": "Bitte mindestens einen Raum auswählen."
+    },
+    "abort": {
+      "already_configured": "Diesen Raum gibt es schon.",
+      "area_missing": "Den Bereich gibt es in Home Assistant nicht mehr."
     }
   },
   "options": {
@@ -53,13 +73,16 @@
         "title": "Geräte",
         "description": "Was gehört zu diesem Raum?",
         "data": {
-          "lights": "Lichter",
+          "area_id": "Bereich in Home Assistant",
+          "lights": "Weitere Lichter",
           "motion": "Bewegungsmelder, die Licht einschalten",
           "hold_sensors": "Melder, die Licht nur anhalten",
           "switches": "Taster und Schalter",
           "lux_sensor": "Helligkeitssensor"
         },
         "data_description": {
+          "area_id": "Lichter, Melder und Taster aus diesem Bereich werden automatisch übernommen. Einzelne abwählen kannst du auf der Seite Lichtsteuerung.",
+          "lights": "Zum Beispiel Steckdosen mit Lampe oder Lichter aus einem anderen Bereich.",
           "hold_sensors": "Für Melder, die oft vom Haustier ausgelöst werden: Sie schalten nie ein, verhindern aber, dass das Licht ausgeht.",
           "switches": "Fernbedienungen und Wandtaster, z. B. aus Zigbee2MQTT oder Matter.",
           "lux_sensor": "Ohne Sensor entscheidet der Sonnenstand."
@@ -90,7 +113,7 @@
       }
     },
     "error": {
-      "no_lights": "Bitte mindestens ein Licht auswählen."
+      "no_lights": "Bitte einen Bereich oder mindestens ein Licht auswählen."
     }
   },
   "config_subentries": {

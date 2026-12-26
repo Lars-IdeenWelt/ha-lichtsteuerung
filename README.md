@@ -15,10 +15,22 @@ Mit HACS:
 2. `https://github.com/Lars-IdeenWelt/ha-Lichtsteuerung` eintragen, Typ **Integration**, hinzufügen.
 3. „Lichtsteuerung“ öffnen, herunterladen und Home Assistant neu starten.
 4. **Einstellungen → Geräte & Dienste → Integration hinzufügen → Lichtsteuerung**.
-   Für jeden Raum einmal wiederholen.
+   Dort alle gewünschten Räume auf einmal übernehmen.
 
 Ohne HACS: den Ordner `custom_components/lichtsteuerung` nach `/config/custom_components/`
 kopieren, dann weiter mit dem Neustart.
+
+## Räume aus Home Assistant
+
+Beim Einrichten und auf der Seite **Lichtsteuerung** unter **Räume einrichten** werden alle Bereiche
+von Home Assistant angezeigt. Lichter, Bewegungsmelder, Taster und Helligkeitssensoren kommen
+automatisch mit. Neue, verschobene oder umbenannte Geräte und Bereiche werden übernommen.
+
+- Voraussetzung: Die Geräte sind in **Einstellungen → Bereiche** einem Bereich zugeordnet.
+- Unerwünschte Geräte: Raum aufklappen → **Geräte** → abwählen.
+- Steckdosen werden nicht automatisch geschaltet. Hängt eine Lampe daran, ergänze sie in den
+  Einstellungen des Raums unter „Weitere Lichter“. Dasselbe gilt für nicht erkannte Taster.
+- Lichtgruppen werden ausgelassen, weil ihre Lampen schon einzeln enthalten sind.
 
 Bisherige Automationen für denselben Raum vorher deaktivieren, sonst arbeiten beide gegeneinander.
 
@@ -26,7 +38,6 @@ Bisherige Automationen für denselben Raum vorher deaktivieren, sonst arbeiten b
 
 Erscheint in der Seitenleiste, sobald ein Raum angelegt ist. Alle Benutzer können dort Licht,
 Automatik und Nachlaufzeit bedienen. Zeitplan und Tasten ändern nur Administratoren.
-Räume anlegen und Geräte zuordnen geht über **Räume einrichten**.
 
 ## Zeitplan
 

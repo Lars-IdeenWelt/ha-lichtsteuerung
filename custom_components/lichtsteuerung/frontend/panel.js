@@ -142,6 +142,7 @@ input[type=text], input[type=time], input[type=number] { font:inherit; width:100
 input[type=range] { width:100%; height:32px; accent-color:var(--accent); }
 .opt { display:flex; gap:10px; align-items:center; min-height:40px; cursor:pointer; }
 .opt input { width:20px; height:20px; margin:0; accent-color:var(--accent); flex:none; }
+.opt:has(input:disabled) { opacity:.6; cursor:default; }
 .opt small { display:block; color:var(--soft); font-size:12px; }
 .press { display:flex; align-items:center; gap:12px; min-height:52px; padding:4px 8px; border-radius:8px; }
 .press span { flex:1; } .press.hot { background:color-mix(in srgb, var(--accent) 18%, transparent); }
@@ -215,7 +216,7 @@ class LichtsteuerungPanel extends HTMLElement {
     this.shadowRoot.innerHTML = `<style>${CSS}</style>
       <header><ha-menu-button></ha-menu-button><h1>Lichtsteuerung</h1>
         <button data-act="all-off" aria-label="Alles aus"><ha-icon icon="mdi:lightbulb-off-outline"></ha-icon><span class="txt">Alles aus</span></button>
-        <a href="${SETUP_URL}" data-act="setup" aria-label="Räume einrichten"><ha-icon icon="mdi:cog-outline"></ha-icon><span class="txt">Räume einrichten</span></a>
+        <button data-act="areas" aria-label="Räume einrichten" hidden><ha-icon icon="mdi:cog-outline"></ha-icon><span class="txt">Räume einrichten</span></button>
       </header><main></main><dialog></dialog><div id="toast" role="status" hidden></div>`;
     this._menu = this.shadowRoot.querySelector("ha-menu-button");
     this._menu.hass = this._hass;
@@ -296,11 +297,12 @@ class LichtsteuerungPanel extends HTMLElement {
 
   _render() {
     if (!this._built || !this._rooms || !this._hass) return;
+    this.shadowRoot.querySelector("[data-act=areas]").hidden = !this._admin;
     if (!this._rooms.length) {
       this._html = {};
       this._main.innerHTML = `<div class="empty"><h2>Noch kein Raum</h2>
-        <p>Lege den ersten Raum an und wähle Lichter, Melder und Schalter aus.</p>
-        <a href="${SETUP_URL}" data-act="setup">Raum anlegen</a></div>`;
+        <p>Übernimm deine Räume mit Lichtern, Meldern und Tastern aus Home Assistant.</p>
+        ${this._admin ? `<button class="btn main" data-act="areas">Räume übernehmen</button>` : ""}</div>`;
       return;
     }
     const ids = this._rooms.map((r) => r.entry_id);
@@ -334,7 +336,7 @@ class LichtsteuerungPanel extends HTMLElement {
         <div><h2>${esc(room.title)}</h2><div class="soft">${STATUS[room.mode]}${ends}</div></div>
         <label class="sw"><input type="checkbox" data-key="enable" data-enable="${esc(room.entry_id)}" ${room.enabled ? "checked" : ""}><i></i>Automatik</label>
       </div>
-      <div class="lights">${room.lights.map((l) => this._light(l)).join("")}</div>
+      <div class="lights">${room.lights.map((l) => this._light(l)).join("") || `<p class="soft">Kein Licht in diesem Bereich</p>`}</div>
       <div class="row">
         <button class="btn grow" data-key="on" data-cmd="on">An</button>
         <button class="btn grow" data-key="off" data-cmd="off">Aus</button>
@@ -444,7 +446,8 @@ class LichtsteuerungPanel extends HTMLElement {
         .join("")}</div>
       ${this._admin ? `<div class="row"><button class="btn grow" data-key="add" data-act="add"><ha-icon icon="mdi:plus"></ha-icon>Zeitabschnitt</button>
         ${this._rooms.length > 1 && room.segments.length ? `<button class="btn grow" data-key="copy" data-act="copy"><ha-icon icon="mdi:content-copy"></ha-icon>Plan übertragen</button>` : ""}</div>` : ""}
-      ${this._admin && room.switches.length ? `<div class="row"><button class="btn grow" data-key="buttons" data-act="buttons"><ha-icon icon="mdi:gesture-tap-button"></ha-icon>Tasten belegen</button></div>` : ""}
+      ${this._admin ? `<div class="row">${room.switches.length ? `<button class="btn grow" data-key="buttons" data-act="buttons"><ha-icon icon="mdi:gesture-tap-button"></ha-icon>Tasten belegen</button>` : ""}
+        ${room.area_id ? `<button class="btn grow" data-key="devices" data-act="devices"><ha-icon icon="mdi:devices"></ha-icon>Geräte</button>` : ""}</div>` : ""}
       ${room.delay === null ? "" : step("Nachlaufzeit", "delay", room.delay, "min")}
       ${room.lux_threshold === null ? "" : step("Ein unter", "lux_threshold", room.lux_threshold, "lx")}`;
   }
@@ -454,10 +457,8 @@ class LichtsteuerungPanel extends HTMLElement {
   _click(ev) {
     const hit = (sel) => ev.target.closest(sel);
     const act = hit("[data-act]")?.dataset.act;
-    if (act === "setup") {
-      ev.preventDefault();
-      history.pushState(null, "", SETUP_URL);
-      window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+    if (act === "areas") {
+      this._areas();
       return;
     }
     if (act === "all-off") {
@@ -479,6 +480,7 @@ class LichtsteuerungPanel extends HTMLElement {
     else if (act === "add") this._edit(room, null);
     else if (act === "copy") this._copy(room);
     else if (act === "buttons") this._buttons(room);
+    else if (act === "devices") this._devices(room);
     else if (act === "toggle") {
       if (!this._open.delete(entry_id)) this._open.add(entry_id);
       this._render();
@@ -605,6 +607,93 @@ class LichtsteuerungPanel extends HTMLElement {
       if (await this._send("segment/delete", { entry_id: room.entry_id, segment_id: segment.segment_id })) this._dialog.close();
     });
     update();
+  }
+
+  async _areas() {
+    let result;
+    try {
+      result = await this._hass.callWS({ type: "lichtsteuerung/areas" });
+    } catch (err) {
+      this._toast(`Hat nicht geklappt: ${err.message || err.code}`);
+      return;
+    }
+    const count = (n, one, many) => (n ? [`${n} ${n === 1 ? one : many}`] : []);
+    const rows = result.areas.map((a) => {
+      const facts = [
+        ...count(a.lights, "Licht", "Lichter"),
+        ...count(a.motion, "Melder", "Melder"),
+        ...count(a.switches, "Taster", "Taster"),
+      ].join(", ");
+      const note = a.used
+        ? "Schon eingerichtet"
+        : !a.lights
+          ? "Kein Licht zugeordnet"
+          : a.links
+            ? `${facts}. Wird mit dem vorhandenen Raum verbunden`
+            : facts;
+      const free = !a.used && a.lights;
+      return `<label class="opt"><input type="checkbox" name="a" value="${esc(a.area_id)}" ${a.used || free ? "checked" : ""} ${free ? "" : "disabled"}>
+        <span>${esc(a.name)}<small>${note}</small></span></label>`;
+    });
+    const any = result.areas.some((a) => !a.used && a.lights);
+    const loose = result.loose_lights;
+    const form = this._show(
+      `<h2>Räume aus Home Assistant</h2>
+      <div>${rows.join("") || `<p class="soft">In Home Assistant gibt es noch keine Bereiche.</p>`}</div>
+      ${loose.length ? `<div class="soft">Lichter ohne Bereich in Home Assistant: ${esc(loose.map((l) => this._name(l)).join(", "))}</div>` : ""}
+      <div class="row" style="margin:0"><button type="button" class="btn" data-go="/config/areas/dashboard">Bereiche bearbeiten</button>
+        <button type="button" class="btn" data-go="${SETUP_URL}">Weitere Einstellungen</button></div>
+      <div class="err" role="alert"></div>
+      <div class="foot"><span class="grow"></span><button type="button" class="btn" data-close>${any ? "Abbrechen" : "Schließen"}</button>
+        ${any ? `<button class="btn main">Übernehmen</button>` : ""}</div>`,
+      async () => {
+        const area_ids = [...form.querySelectorAll("[name=a]:checked:enabled")].map((x) => x.value);
+        if (!area_ids.length) {
+          form.querySelector(".err").textContent = "Bitte mindestens einen Raum wählen.";
+          return;
+        }
+        if (await this._send("areas/setup", { area_ids })) this._dialog.close();
+      }
+    );
+    form.querySelectorAll("[data-go]").forEach((b) =>
+      b.addEventListener("click", () => {
+        this._dialog.close();
+        this._go(b.dataset.go);
+      })
+    );
+  }
+
+  _devices(room) {
+    const off = new Set(room.exclude);
+    const group = (title, items) =>
+      items.length
+        ? `<fieldset><legend>${title}</legend>${items
+            .map(([id, name]) => `<label class="opt"><input type="checkbox" name="d" value="${esc(id)}" ${off.has(id) ? "" : "checked"}>${esc(name)}</label>`)
+            .join("")}</fieldset>`
+        : "";
+    const named = (ids) => ids.map((id) => [id, this._name(id)]);
+    const { lights, motion, lux, switches } = room.found;
+    const form = this._show(
+      `<h2>Geräte in ${esc(room.title)}</h2>
+      <p class="soft" style="margin:0">Aus Home Assistant gelesen. Was du abwählst, lässt die Lichtsteuerung in Ruhe.</p>
+      ${group("Lichter", named(lights))}${group("Bewegungsmelder", named(motion))}
+      ${group("Helligkeit", named(lux))}${group("Taster", switches.map((s) => [s.device_id, s.name]))}
+      <div class="foot"><button type="button" class="btn" data-go>Geräte ergänzen</button><span class="grow"></span>
+        <button type="button" class="btn" data-close>Abbrechen</button><button class="btn main">Speichern</button></div>`,
+      async () => {
+        const exclude = [...form.querySelectorAll("[name=d]:not(:checked)")].map((x) => x.value);
+        if (await this._send("exclude", { entry_id: room.entry_id, exclude })) this._dialog.close();
+      }
+    );
+    form.querySelector("[data-go]").addEventListener("click", () => {
+      this._dialog.close();
+      this._go(SETUP_URL);
+    });
+  }
+
+  _go(url) {
+    history.pushState(null, "", url);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
   }
 
   _buttons(room) {

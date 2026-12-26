@@ -6,6 +6,8 @@ DOMAIN = "lichtsteuerung"
 SUBENTRY_SEGMENT = "zeitabschnitt"
 SIGNAL_UPDATED = f"{DOMAIN}_updated"
 
+CONF_AREA = "area_id"
+CONF_EXCLUDE = "exclude"
 CONF_LIGHTS = "lights"
 CONF_MOTION = "motion"
 CONF_HOLD = "hold_sensors"
@@ -31,6 +33,7 @@ CONF_BRIGHTNESS = "brightness"
 CONF_KELVIN = "kelvin"
 CONF_DELAY = "delay"
 
+MOTION_CLASSES = ["motion", "occupancy", "presence", "moving"]
 WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 START_TYPES = ["time", "sunrise", "sunset"]
 

@@ -1,0 +1,162 @@
+"""Räume und Geräte aus den Bereichen von Home Assistant."""
+
+from unittest.mock import patch
+
+import pytest
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.lichtsteuerung.areas import scan
+
+DOMAIN = "lichtsteuerung"
+
+
+class Home:
+    """Kleine Wohnung mit Bereichen."""
+
+    def __init__(self, hass):
+        self.hass = hass
+        self.entry = MockConfigEntry(domain="mqtt")
+        self.entry.add_to_hass(hass)
+        self.flur = ar.async_get(hass).async_create("Flur").id
+        self.bad = ar.async_get(hass).async_create("Bad").id
+        ar.async_get(hass).async_create("Keller")
+
+    def device(self, name, area, entities, **kwargs):
+        devices = dr.async_get(self.hass)
+        device = devices.async_get_or_create(
+            config_entry_id=self.entry.entry_id,
+            identifiers={("mqtt", f"zigbee2mqtt_{name}")},
+            name=name,
+            **kwargs,
+        )
+        devices.async_update_device(device.id, area_id=area)
+        for domain, device_class in entities:
+            er.async_get(self.hass).async_get_or_create(
+                domain,
+                "mqtt",
+                f"{name}_{domain}_{device_class}",
+                suggested_object_id=f"{name}_{device_class or domain}",
+                device_id=device.id,
+                original_device_class=device_class,
+                config_entry=self.entry,
+            )
+        return device.id
+
+
+@pytest.fixture
+def home(room):
+    home = Home(room.hass)
+    home.device("decke", home.flur, [("light", None), ("sensor", None)])
+    home.device("gruppe", home.flur, [("light", None)], model="Group")
+    home.device(
+        "melder",
+        home.flur,
+        [
+            ("binary_sensor", "occupancy"),
+            ("sensor", "illuminance"),
+            ("sensor", "battery"),
+        ],
+    )
+    home.taster = home.device(
+        "taster", home.flur, [("sensor", "battery"), ("sensor", None)]
+    )
+    home.device("klima", home.flur, [("sensor", "battery"), ("sensor", "temperature")])
+    home.device("tuer", home.flur, [("sensor", "battery"), ("binary_sensor", "door")])
+    home.device("spiegel", home.bad, [("light", None)])
+    home.device("lose", None, [("light", None)])
+    # Ohne Broker würde die Integration auf MQTT warten
+    with patch(
+        "homeassistant.components.mqtt.async_wait_for_mqtt_client", return_value=False
+    ):
+        yield home
+
+
+async def test_scan(home):
+    found = scan(home.hass)
+    flur = found[home.flur]
+    assert flur.lights == ["light.decke_light"]
+    assert flur.motion == ["binary_sensor.melder_occupancy"]
+    assert flur.lux == ["sensor.melder_illuminance"]
+    assert flur.switches == [home.taster]
+    assert found[None].lights == ["light.lose_light"]
+
+
+async def test_flow_creates_all_areas(home):
+    flow = home.hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": "user"})
+    assert result["type"] == "menu"
+    result = await flow.async_configure(result["flow_id"], {"next_step_id": "areas"})
+    result = await flow.async_configure(result["flow_id"], {})
+    await home.hass.async_block_till_done()
+    entries = home.hass.config_entries.async_entries(DOMAIN)
+    assert {e.title for e in entries} == {"Flur", "Bad"}
+    result = await flow.async_init(DOMAIN, context={"source": "user"})
+    assert result["step_id"] == "manual"
+
+
+async def test_panel_setup_follow_and_exclude(home, room, hass_ws_client):
+    hass = home.hass
+    assert await async_setup_component(hass, DOMAIN, {})
+    client = await hass_ws_client(hass)
+
+    async def call(kind, **data):
+        await client.send_json_auto_id({"type": f"{DOMAIN}/{kind}", **data})
+        msg = await client.receive_json()
+        assert msg["success"], msg
+        await hass.async_block_till_done()
+        return msg["result"]
+
+    result = await call("areas")
+    assert [(a["name"], a["lights"], a["used"]) for a in result["areas"]] == [
+        ("Bad", 1, False),
+        ("Flur", 1, False),
+        ("Keller", 0, False),
+    ]
+    assert result["loose_lights"] == ["light.lose_light"]
+    await call("areas/setup", area_ids=[home.flur])
+    (entry,) = hass.config_entries.async_entries(DOMAIN)
+    room.entry = entry
+    assert entry.title == "Flur" and len(entry.runtime_data.segments) == 3
+    assert entry.runtime_data.switches == [home.taster]
+    assert (await call("areas"))["areas"][1]["used"]
+
+    # Neue Lampe im Bereich wird übernommen
+    home.device("neu", home.flur, [("light", None)])
+    await room.wait(3)
+    assert entry.runtime_data.lights == ["light.decke_light", "light.neu_light"]
+
+    await call("exclude", entry_id=entry.entry_id, exclude=["light.neu_light"])
+    assert entry.runtime_data.lights == ["light.decke_light"]
+
+    ar.async_get(hass).async_update(home.flur, name="Diele")
+    await room.wait(3)
+    assert entry.title == "Diele"
+
+    # Die Abwahl übersteht eine Änderung der Einstellungen
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], {"area_id": home.flur, "lights": ["switch.lampe"]}
+    )
+    await options.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+    assert entry.runtime_data.lights == ["switch.lampe", "light.decke_light"]
+
+
+async def test_existing_room_is_linked(home, room, hass_ws_client):
+    assert await async_setup_component(home.hass, DOMAIN, {})
+    await room.setup([("Mein Plan", {"time": "07:00:00"})])
+    client = await hass_ws_client(home.hass)
+    await client.send_json_auto_id(
+        {"type": f"{DOMAIN}/areas/setup", "area_ids": [home.flur]}
+    )
+    assert (await client.receive_json())["success"]
+    await home.hass.async_block_till_done()
+    (entry,) = home.hass.config_entries.async_entries(DOMAIN)
+    assert entry.options["area_id"] == home.flur
+    assert "light.decke_light" in entry.runtime_data.lights
+    assert [s.name for s in entry.runtime_data.segments] == ["Mein Plan"]

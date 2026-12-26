@@ -6,6 +6,7 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import (
+    SOURCE_SYSTEM,
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
@@ -15,15 +16,19 @@ from homeassistant.config_entries import (
     SubentryFlowResult,
 )
 from homeassistant.const import CONF_NAME
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import selector as sel
 
+from .areas import area_name, devices_for, scan
 from .const import (
+    CONF_AREA,
     CONF_BRIGHTNESS,
     CONF_BUTTONS,
     CONF_CONFIRM,
     CONF_DAYS,
     CONF_DELAY,
+    CONF_EXCLUDE,
     CONF_HOLD,
     CONF_KELVIN,
     CONF_LIGHTS,
@@ -44,6 +49,7 @@ from .const import (
     CONF_Z2M_TOPIC,
     DEFAULTS,
     DOMAIN,
+    MOTION_CLASSES,
     START_TYPES,
     SUBENTRY_SEGMENT,
     WEEKDAYS,
@@ -80,12 +86,12 @@ def _select(options: list[str], key: str, multiple: bool = False) -> sel.SelectS
 _MOTION = _entities(
     {
         "domain": "binary_sensor",
-        "device_class": ["motion", "occupancy", "presence", "moving"],
+        "device_class": MOTION_CLASSES,
     }
 )
 
 DEVICES = {
-    vol.Required(CONF_LIGHTS): _entities({"domain": ["light", "switch"]}),
+    vol.Optional(CONF_LIGHTS, default=[]): _entities({"domain": ["light", "switch"]}),
     vol.Optional(CONF_MOTION): _MOTION,
     vol.Optional(CONF_HOLD): _MOTION,
     vol.Optional(CONF_SWITCHES): sel.DeviceSelector(
@@ -143,6 +149,20 @@ def default_segments() -> list[ConfigSubentryData]:
     ]
 
 
+def free_areas(hass: HomeAssistant) -> dict[str, str]:
+    """Bereiche mit Licht, die noch kein Raum sind."""
+    used = {
+        entry.options.get(CONF_AREA)
+        for entry in hass.config_entries.async_entries(DOMAIN)
+    }
+    found = scan(hass)
+    return {
+        area.id: area.name
+        for area in ar.async_get(hass).async_list_areas()
+        if area.id not in used and area.id in found and found[area.id].lights
+    }
+
+
 class LichtConfigFlow(ConfigFlow, domain=DOMAIN):
     """Einen Raum anlegen."""
 
@@ -154,7 +174,66 @@ class LichtConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Geräte auswählen."""
+        """Bereiche übernehmen oder von Hand anlegen."""
+        if free_areas(self.hass):
+            return self.async_show_menu(
+                step_id="user", menu_options=["areas", "manual"]
+            )
+        return await self.async_step_manual()
+
+    async def async_step_areas(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Räume aus Home Assistant übernehmen."""
+        areas = free_areas(self.hass)
+        errors = {}
+        if user_input is not None:
+            if chosen := user_input[CONF_AREA]:
+                first, *others = chosen
+                for area_id in others:
+                    self.hass.async_create_task(
+                        self.hass.config_entries.flow.async_init(
+                            DOMAIN,
+                            context={"source": SOURCE_SYSTEM},
+                            data={CONF_AREA: area_id},
+                        )
+                    )
+                return await self.async_step_system({CONF_AREA: first})
+            errors[CONF_AREA] = "no_areas"
+        options = [
+            sel.SelectOptionDict(value=area_id, label=name)
+            for area_id, name in areas.items()
+        ]
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_AREA, default=list(areas)): sel.SelectSelector(
+                    sel.SelectSelectorConfig(
+                        options=options,
+                        multiple=True,
+                        mode=sel.SelectSelectorMode.LIST,
+                    )
+                )
+            }
+        )
+        return self.async_show_form(step_id="areas", data_schema=schema, errors=errors)
+
+    async def async_step_system(self, user_input: dict[str, Any]) -> ConfigFlowResult:
+        """Einen Bereich als Raum anlegen."""
+        area_id = user_input[CONF_AREA]
+        self._async_abort_entries_match({CONF_AREA: area_id})
+        if (name := area_name(self.hass, area_id)) is None:
+            return self.async_abort(reason="area_missing")
+        return self.async_create_entry(
+            title=name,
+            data={},
+            options={**DEFAULTS, CONF_AREA: area_id, CONF_LIGHTS: []},
+            subentries=default_segments(),
+        )
+
+    async def async_step_manual(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Geräte von Hand auswählen."""
         errors = {}
         if user_input is not None:
             if user_input[CONF_LIGHTS]:
@@ -164,7 +243,7 @@ class LichtConfigFlow(ConfigFlow, domain=DOMAIN):
             errors[CONF_LIGHTS] = "no_lights"
         schema = vol.Schema({vol.Required(CONF_NAME): sel.TextSelector(), **DEVICES})
         return self.async_show_form(
-            step_id="user",
+            step_id="manual",
             data_schema=self.add_suggested_values_to_schema(schema, user_input),
             errors=errors,
         )
@@ -210,14 +289,15 @@ class LichtOptionsFlow(OptionsFlow):
         """Geräte ändern."""
         errors = {}
         if user_input is not None:
-            if user_input[CONF_LIGHTS]:
+            if user_input[CONF_LIGHTS] or user_input.get(CONF_AREA):
                 self._data = user_input
                 return await self.async_step_behaviour()
             errors[CONF_LIGHTS] = "no_lights"
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
-                vol.Schema(DEVICES), user_input or self.config_entry.options
+                vol.Schema({vol.Optional(CONF_AREA): sel.AreaSelector(), **DEVICES}),
+                user_input or self.config_entry.options,
             ),
             errors=errors,
         )
@@ -227,11 +307,13 @@ class LichtOptionsFlow(OptionsFlow):
     ) -> ConfigFlowResult:
         """Verhalten ändern."""
         if user_input is not None:
-            # Die Tastenbelegung wird auf der eigenen Seite gepflegt
-            buttons = self.config_entry.options.get(CONF_BUTTONS, {})
-            return self.async_create_entry(
-                data={**self._data, **user_input, CONF_BUTTONS: buttons}
-            )
+            # Belegung und Abwahl werden auf der eigenen Seite gepflegt
+            kept = {
+                key: self.config_entry.options[key]
+                for key in (CONF_BUTTONS, CONF_EXCLUDE)
+                if key in self.config_entry.options
+            }
+            return self.async_create_entry(data={**self._data, **user_input, **kept})
         return self.async_show_form(
             step_id="behaviour",
             data_schema=self.add_suggested_values_to_schema(
@@ -244,7 +326,7 @@ class SegmentFlow(ConfigSubentryFlow):
     """Zeitabschnitt anlegen oder ändern."""
 
     def _schema(self) -> vol.Schema:
-        lights = self._get_entry().options[CONF_LIGHTS]
+        lights = devices_for(self.hass, self._get_entry().options).lights
         return vol.Schema(
             {
                 vol.Required(CONF_NAME): sel.TextSelector(),

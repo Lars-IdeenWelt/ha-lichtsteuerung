@@ -42,20 +42,17 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
+from .areas import devices_for, is_z2m
 from .buttons import LIGHT_PREFIX, Command, is_press, parse_action
 from .const import (
     CONF_BUTTONS,
     CONF_CONFIRM,
     CONF_HOLD,
-    CONF_LIGHTS,
-    CONF_LUX,
     CONF_MANUAL_OFF,
     CONF_MANUAL_ON,
     CONF_MIN_SENSORS,
-    CONF_MOTION,
     CONF_ONLY_DARK,
     CONF_PERSONS,
-    CONF_SWITCHES,
     CONF_TRANSITION,
     CONF_WARN,
     CONF_Z2M_TOPIC,
@@ -85,16 +82,17 @@ class RoomController:
         self.hass = hass
         self.entry = entry
         opts: dict[str, Any] = {**DEFAULTS, **entry.options}
-        self.lights: list[str] = opts[CONF_LIGHTS]
-        self.motion: list[str] = opts.get(CONF_MOTION, [])
+        self.devices = devices_for(hass, entry.options)
+        self.lights = self.devices.lights
+        self.motion = self.devices.motion
         self.hold: list[str] = opts.get(CONF_HOLD, [])
-        self.switches: list[str] = opts.get(CONF_SWITCHES, [])
+        self.switches = self.devices.switches
         self.button_map: dict[str, dict[str, str]] = opts.get(CONF_BUTTONS, {})
         # Schon gedrückte Tasten, für alle Räume gemeinsam
         self.seen: dict[str, list[str]] = hass.data.setdefault(DOMAIN, {})
         self.last_press: dict[str, Any] | None = None
         self.persons: list[str] = opts.get(CONF_PERSONS, [])
-        self.lux_sensor: str | None = opts.get(CONF_LUX)
+        self.lux_sensor = self.devices.lux[0] if self.devices.lux else None
         self._only_dark: bool = opts[CONF_ONLY_DARK]
         self._min_sensors = max(1, min(int(opts[CONF_MIN_SENSORS]), len(self.motion)))
         self._confirm = float(opts[CONF_CONFIRM])
@@ -196,10 +194,7 @@ class RoomController:
             if (device := devices.async_get(device_id)) is None:
                 _LOGGER.warning("%s: Taster %s fehlt", self.entry.title, device_id)
                 continue
-            if any(
-                domain == "mqtt" and str(ident).startswith("zigbee2mqtt_")
-                for domain, ident in device.identifiers
-            ):
+            if is_z2m(device):
                 topics[f"{self._z2m_topic}/{device.name}"] = device_id
                 continue
             found = sorted(
