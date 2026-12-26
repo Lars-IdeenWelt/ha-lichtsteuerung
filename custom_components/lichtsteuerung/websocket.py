@@ -17,10 +17,11 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
-from .areas import found_in_area, scan
+from .areas import assign, found_in_area, scan
 from .buttons import LIGHT_PREFIX, Command
 from .const import (
     CONF_AREA,
@@ -80,6 +81,9 @@ def async_register_commands(hass: HomeAssistant) -> None:
         ws_areas,
         ws_setup,
         ws_exclude,
+        ws_devices,
+        ws_assign,
+        ws_create_area,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -131,6 +135,7 @@ def _room(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
         "area_id": entry.options.get(CONF_AREA),
         "found": _found(hass, entry),
         "exclude": entry.options.get(CONF_EXCLUDE, []),
+        "extra_lights": entry.options.get(CONF_LIGHTS, []),
         "mode": ctl.mode.value,
         "enabled": ctl.enabled,
         "timer_ends": ctl.timer_ends.isoformat() if ctl.timer_ends else None,
@@ -443,6 +448,7 @@ async def ws_setup(hass, connection, msg) -> None:
         vol.Required("type"): f"{DOMAIN}/exclude",
         vol.Required("entry_id"): str,
         vol.Required("exclude"): [str],
+        vol.Optional("extra_lights"): [cv.entity_id],
     }
 )
 @callback
@@ -450,7 +456,129 @@ def ws_exclude(hass, connection, msg) -> None:
     """Gefundene Geräte abwählen."""
     if (entry := _find(hass, connection, msg)) is None:
         return
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, CONF_EXCLUDE: msg["exclude"]}
-    )
+    options = {**entry.options, CONF_EXCLUDE: msg["exclude"]}
+    if "extra_lights" in msg:
+        options[CONF_LIGHTS] = msg["extra_lights"]
+    hass.config_entries.async_update_entry(entry, options=options)
     connection.send_result(msg["id"])
+
+
+_KINDS = {
+    "lights": "light",
+    "motion": "motion",
+    "lux": "lux",
+    "switches": "remote",
+    "relays": "relay",
+}
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/devices"})
+@callback
+def ws_devices(hass, connection, msg) -> None:
+    """Alle Geräte, die sich einem Raum zuordnen lassen."""
+    registry = er.async_get(hass)
+
+    def name(item: str) -> str:
+        if "." not in item:
+            return _device_name(hass, item)
+        if state := hass.states.get(item):
+            return state.name
+        entry = registry.async_get(item)
+        return (entry and (entry.name or entry.original_name)) or item
+
+    items = [
+        {"id": item, "kind": label, "name": name(item), "area_id": area_id}
+        for area_id, found in scan(hass).items()
+        for kind, label in _KINDS.items()
+        for item in getattr(found, kind)
+    ]
+    items.sort(key=lambda item: item["name"].casefold())
+    areas = [
+        {"area_id": area.id, "name": area.name}
+        for area in ar.async_get(hass).async_list_areas()
+    ]
+    areas.sort(key=lambda area: area["name"].casefold())
+    connection.send_result(msg["id"], {"items": items, "areas": areas})
+
+
+def _relays(items: list[str]) -> list[str]:
+    return [item for item in items if item.startswith("switch.")]
+
+
+@callback
+def _assign_all(hass: HomeAssistant, items: dict[str, str]) -> None:
+    """Zuordnen und passende Räume nachziehen."""
+    for item, area_id in items.items():
+        assign(hass, item, area_id)
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if not (area_id := entry.options.get(CONF_AREA)):
+            continue
+        mine = [item for item, target in items.items() if target == area_id]
+        moved = {item for item, target in items.items() if target != area_id}
+        lights = [x for x in entry.options.get(CONF_LIGHTS, []) if x not in moved]
+        lights += [x for x in _relays(mine) if x not in lights]
+        exclude = [x for x in entry.options.get(CONF_EXCLUDE, []) if x not in mine]
+        hass.config_entries.async_update_entry(
+            entry,
+            options={**entry.options, CONF_LIGHTS: lights, CONF_EXCLUDE: exclude},
+        )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/assign",
+        # Gerät oder Entität -> Bereich
+        vol.Required("items"): {str: str},
+    }
+)
+@callback
+def ws_assign(hass, connection, msg) -> None:
+    """Geräte Bereichen von Home Assistant zuordnen."""
+    registry = ar.async_get(hass)
+    if any(registry.async_get_area(area) is None for area in msg["items"].values()):
+        connection.send_error(
+            msg["id"], websocket_api.ERR_NOT_FOUND, "Bereich nicht gefunden"
+        )
+        return
+    _assign_all(hass, msg["items"])
+    connection.send_result(msg["id"])
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/areas/create",
+        vol.Required("name"): _NAME,
+        vol.Required("items"): vol.All([str], vol.Length(min=1)),
+    }
+)
+@websocket_api.async_response
+async def ws_create_area(hass, connection, msg) -> None:
+    """Bereich in Home Assistant anlegen, Geräte zuordnen und Raum einrichten."""
+    try:
+        area = ar.async_get(hass).async_create(msg["name"])
+    except ValueError:
+        connection.send_error(
+            msg["id"],
+            websocket_api.ERR_INVALID_FORMAT,
+            "Einen Bereich mit diesem Namen gibt es schon",
+        )
+        return
+    _assign_all(hass, dict.fromkeys(msg["items"], area.id))
+    relays = _relays(msg["items"])
+    if entry := _same_name(hass, area.name):
+        lights = [*entry.options.get(CONF_LIGHTS, [])]
+        lights += [x for x in relays if x not in lights]
+        hass.config_entries.async_update_entry(
+            entry,
+            options={**entry.options, CONF_AREA: area.id, CONF_LIGHTS: lights},
+        )
+    else:
+        await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": SOURCE_SYSTEM},
+            data={CONF_AREA: area.id, CONF_LIGHTS: relays},
+        )
+    connection.send_result(msg["id"], {"area_id": area.id})

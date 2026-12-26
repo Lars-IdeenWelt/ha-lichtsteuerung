@@ -9,7 +9,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.lichtsteuerung.areas import scan
+from custom_components.lichtsteuerung.areas import assign, scan
 
 DOMAIN = "lichtsteuerung"
 
@@ -182,6 +182,89 @@ async def test_panel_setup_follow_and_exclude(home, room, hass_ws_client):
     await options.async_configure(result["flow_id"], {})
     await hass.async_block_till_done()
     assert entry.runtime_data.lights == ["switch.lampe", "light.decke_light"]
+
+
+async def test_child_device_inherits_area(home):
+    """Lampen an Untergeräten gehören zum Bereich des Hauptgeräts."""
+    devices = dr.async_get(home.hass)
+    parent = home.device("leiste", home.bad, [])
+    child = devices.async_get_or_create_child(
+        config_entry_id=home.entry.entry_id,
+        identifiers={("mqtt", "zigbee2mqtt_leiste_1")},
+        name="Leiste 1",
+        parent_device_id=parent,
+    )
+    er.async_get(home.hass).async_get_or_create(
+        "light", "mqtt", "leiste_1", device_id=child.id, config_entry=home.entry
+    )
+    found = scan(home.hass)
+    assert len(found[home.bad].lights) == 2
+    assert found[None].lights == ["light.lose_light"]
+    item = next(x for x in found[home.bad].lights if "spiegel" not in x)
+    assign(home.hass, item, home.flur)
+    assert item in scan(home.hass)[home.flur].lights
+
+
+async def test_multi_gang_device_splits(home):
+    """Zwei benannte Lampen eines Geräts können in verschiedene Räume."""
+    entities = er.async_get(home.hass)
+    device = home.device("doppel", home.bad, [])
+    for name in ("links", "rechts"):
+        entities.async_get_or_create(
+            "light",
+            "mqtt",
+            f"doppel_{name}",
+            suggested_object_id=f"doppel_{name}",
+            device_id=device,
+            original_name=name,
+            has_entity_name=True,
+            config_entry=home.entry,
+        )
+    assign(home.hass, "light.doppel_links", home.flur)
+    found = scan(home.hass)
+    assert "light.doppel_links" in found[home.flur].lights
+    assert "light.doppel_rechts" in found[home.bad].lights
+
+
+async def test_create_area_and_assign(home, room, hass_ws_client):
+    hass = home.hass
+    home.device("dose", None, [("switch", None)])
+    assert await async_setup_component(hass, DOMAIN, {})
+    client = await hass_ws_client(hass)
+
+    async def call(kind, **data):
+        await client.send_json_auto_id({"type": f"{DOMAIN}/{kind}", **data})
+        msg = await client.receive_json()
+        await hass.async_block_till_done()
+        return msg
+
+    items = (await call("devices"))["result"]["items"]
+    kinds = {i["id"]: (i["kind"], i["area_id"]) for i in items}
+    assert kinds["light.lose_light"] == ("light", None)
+    assert kinds[home.taster] == ("remote", home.flur)
+    assert kinds["switch.dose_switch"] == ("relay", None)
+
+    chosen = ["light.lose_light", home.taster, "switch.dose_switch"]
+    msg = await call("areas/create", name="Hobbyraum", items=chosen)
+    assert msg["success"], msg
+    (entry,) = hass.config_entries.async_entries(DOMAIN)
+    room.entry = entry
+    ctl = entry.runtime_data
+    assert entry.title == "Hobbyraum"
+    assert sorted(ctl.lights) == ["light.lose_light", "switch.dose_switch"]
+    assert ctl.switches == [home.taster]
+    assert not scan(hass)[home.flur].switches
+    msg = await call("areas/create", name="hobbyraum", items=chosen)
+    assert not msg["success"] and "gibt es schon" in msg["error"]["message"]
+
+    # Weitere Lampe zuordnen, Steckdose wieder herausnehmen
+    area_id = entry.options["area_id"]
+    assert (await call("assign", items={"light.spiegel_light": area_id}))["success"]
+    await room.wait(3)
+    msg = await call("exclude", entry_id=entry.entry_id, exclude=[], extra_lights=[])
+    assert msg["success"]
+    assert entry.runtime_data.lights == ["light.lose_light", "light.spiegel_light"]
+    assert not (await call("assign", items={"light.spiegel_light": "weg"}))["success"]
 
 
 async def test_existing_room_is_linked(home, room, hass_ws_client):

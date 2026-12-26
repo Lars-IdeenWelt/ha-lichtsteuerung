@@ -38,6 +38,13 @@ const pressName = (action) => {
   if (m) return `Taste ${m[1]}, ${known[m[2]] || m[2]}`;
   return known[action] ? known[action][0].toUpperCase() + known[action].slice(1) : action;
 };
+const KINDS = {
+  light: "Lichter",
+  motion: "Bewegungsmelder",
+  remote: "Taster und Fernbedienungen",
+  lux: "Helligkeitssensoren",
+  relay: "Steckdosen und Relais (schalten wie ein Licht)",
+};
 const START = { time: "Uhrzeit", sunrise: "Sonnenaufgang", sunset: "Sonnenuntergang" };
 const SETUP_URL = "/config/integrations/integration/lichtsteuerung";
 
@@ -145,6 +152,7 @@ input[type=range] { width:100%; height:32px; accent-color:var(--accent); }
 .opt { display:flex; gap:10px; align-items:center; min-height:40px; cursor:pointer; }
 .opt input { width:20px; height:20px; margin:0; accent-color:var(--accent); flex:none; }
 details summary { cursor:pointer; min-height:32px; color:var(--soft); }
+.kind { border-top:1px solid var(--line); padding:4px 0; } .kind summary { padding:10px 0; font-weight:500; color:inherit; }
 details ul { margin:4px 0 0; padding-left:20px; color:var(--soft); columns:2; }
 @media (max-width:600px) { details ul { columns:1; } }
 .opt:has(input:disabled) { opacity:.6; cursor:default; }
@@ -555,7 +563,8 @@ class LichtsteuerungPanel extends HTMLElement {
       onSubmit(form);
     });
     form.querySelector("[data-close]").addEventListener("click", () => this._dialog.close());
-    this._dialog.showModal();
+    if (!this._dialog.open) this._dialog.showModal();
+    this._dialog.scrollTop = 0;
     return form;
   }
 
@@ -657,13 +666,8 @@ class LichtsteuerungPanel extends HTMLElement {
   }
 
   async _areas() {
-    let result;
-    try {
-      result = await this._hass.callWS({ type: "lichtsteuerung/areas" });
-    } catch (err) {
-      this._toast(`Hat nicht geklappt: ${err.message || err.code}`);
-      return;
-    }
+    const result = await this._load("areas");
+    if (!result) return;
     const count = (n, one, many) => (n ? [`${n} ${n === 1 ? one : many}`] : []);
     const rows = result.areas.map((a) => {
       const facts = [
@@ -688,7 +692,9 @@ class LichtsteuerungPanel extends HTMLElement {
       `<h2>Räume aus Home Assistant</h2>
       <div>${rows.join("") || `<p class="soft">In Home Assistant gibt es noch keine Bereiche.</p>`}</div>
       ${loose.length ? `<details><summary>${loose.length === 1 ? "1 Licht hat" : `${loose.length} Lichter haben`} in Home Assistant noch keinen Bereich</summary><ul>${loose.map((l) => `<li>${esc(this._name(l))}</li>`).join("")}</ul></details>` : ""}
-      <div class="row" style="margin:0"><button type="button" class="btn" data-go="/config/areas/dashboard">Bereiche bearbeiten</button>
+      <div class="row" style="margin:0"><button type="button" class="btn grow" data-new><ha-icon icon="mdi:plus"></ha-icon>Neuer Bereich</button>
+        <button type="button" class="btn grow" data-assign><ha-icon icon="mdi:home-import-outline"></ha-icon>Geräte zuordnen</button></div>
+      <div class="row" style="margin:0"><button type="button" class="btn" data-go="/config/areas/dashboard">Bereiche in Home Assistant</button>
         <button type="button" class="btn" data-go="${SETUP_URL}">Weitere Einstellungen</button></div>
       <div class="err" role="alert"></div>
       <div class="foot"><span class="grow"></span><button type="button" class="btn" data-close>${any ? "Abbrechen" : "Schließen"}</button>
@@ -702,6 +708,8 @@ class LichtsteuerungPanel extends HTMLElement {
         if (await this._send("areas/setup", { area_ids })) this._dialog.close();
       }
     );
+    form.querySelector("[data-new]").addEventListener("click", () => this._pick(null));
+    form.querySelector("[data-assign]").addEventListener("click", () => this._assign());
     form.querySelectorAll("[data-go]").forEach((b) =>
       b.addEventListener("click", () => {
         this._dialog.close();
@@ -723,18 +731,150 @@ class LichtsteuerungPanel extends HTMLElement {
     const form = this._show(
       `<h2>Geräte in ${esc(room.title)}</h2>
       <p class="soft" style="margin:0">Aus Home Assistant gelesen. Was du abwählst, lässt die Lichtsteuerung in Ruhe.</p>
-      ${group("Lichter", named(lights))}${group("Bewegungsmelder", named(motion))}
+      ${group("Lichter", named(lights))}${group("Zusätzlich geschaltet", named(room.extra_lights.filter((l) => !lights.includes(l))))}${group("Bewegungsmelder", named(motion))}
       ${group("Helligkeit", named(lux))}${group("Taster", switches.map((s) => [s.device_id, s.name]))}
       <div class="foot"><button type="button" class="btn" data-go>Geräte ergänzen</button><span class="grow"></span>
         <button type="button" class="btn" data-close>Abbrechen</button><button class="btn main">Speichern</button></div>`,
       async () => {
-        const exclude = [...form.querySelectorAll("[name=d]:not(:checked)")].map((x) => x.value);
-        if (await this._send("exclude", { entry_id: room.entry_id, exclude })) this._dialog.close();
+        const off = [...form.querySelectorAll("[name=d]:not(:checked)")].map((x) => x.value);
+        const extra = room.extra_lights.filter((l) => !off.includes(l));
+        const exclude = off.filter((x) => lights.includes(x) || !room.extra_lights.includes(x));
+        if (await this._send("exclude", { entry_id: room.entry_id, exclude, extra_lights: extra })) this._dialog.close();
       }
     );
-    form.querySelector("[data-go]").addEventListener("click", () => {
-      this._dialog.close();
-      this._go(SETUP_URL);
+    form.querySelector("[data-go]").addEventListener("click", () => this._pick(room));
+  }
+
+  async _load(type) {
+    try {
+      return await this._hass.callWS({ type: `lichtsteuerung/${type}` });
+    } catch (err) {
+      this._toast(`Hat nicht geklappt: ${err.message || err.code}`);
+      return null;
+    }
+  }
+
+  // Neuer Bereich (room = null) oder Geräte für einen vorhandenen Raum
+  async _pick(room) {
+    const result = await this._load("devices");
+    if (!result) return;
+    const areas = Object.fromEntries(result.areas.map((a) => [a.area_id, a.name]));
+    const extra = new Set(room?.extra_lights);
+    const items = result.items.filter((i) => !room || (i.area_id !== room.area_id && !extra.has(i.id)) || (i.kind === "relay" && !extra.has(i.id)));
+    // Geräte ohne Bereich zuerst, sie werden am ehesten gesucht
+    items.sort((a, b) => Boolean(a.area_id) - Boolean(b.area_id));
+    const groups = Object.entries(KINDS)
+      .map(([kind, title]) => {
+        const rows = items
+          .filter((i) => i.kind === kind)
+          .map(
+            (i) => `<label class="opt" data-name="${esc(`${i.name} ${areas[i.area_id] || ""}`.toLowerCase())}"><input type="checkbox" name="i" value="${esc(i.id)}" data-kind="${kind}">
+              <span>${esc(i.name)}<small>${i.area_id ? `Jetzt in ${esc(areas[i.area_id])}` : "Ohne Bereich"}</small></span></label>`
+          );
+        return rows.length ? `<details class="kind" ${kind === "light" ? "open" : ""}><summary>${title} (${rows.length})<span class="n"></span></summary>${rows.join("")}</details>` : "";
+      })
+      .join("");
+    const form = this._show(
+      `<h2>${room ? `Geräte zu ${esc(room.title)} hinzufügen` : "Neuer Bereich"}</h2>
+      ${room ? "" : `<label><div class="lab">Name</div><input type="text" name="name" maxlength="50" placeholder="z. B. Hobbyraum"></label>`}
+      <p class="soft" style="margin:0">Die Zuordnung gilt in ganz Home Assistant. Geräte aus einem anderen Bereich ziehen um.</p>
+      <input type="text" name="search" placeholder="Gerät suchen" aria-label="Gerät suchen">
+      <div>${groups || `<p class="soft">Keine weiteren Geräte gefunden</p>`}</div>
+      <div class="err" role="alert"></div>
+      <div class="foot"><span class="grow"></span><button type="button" class="btn" data-close>Abbrechen</button>
+        <button class="btn main">${room ? "Hinzufügen" : "Bereich erstellen"}</button></div>`,
+      async () => {
+        const chosen = [...form.querySelectorAll("[name=i]:checked")];
+        const ids = chosen.map((x) => x.value);
+        const name = form.elements.name?.value?.trim?.();
+        const error =
+          !room && !name
+            ? "Bitte einen Namen eingeben."
+            : !ids.length
+              ? "Bitte mindestens ein Gerät wählen."
+              : !room && !chosen.some((x) => ["light", "relay"].includes(x.dataset.kind))
+                ? "Bitte mindestens ein Licht oder eine Steckdose wählen."
+                : "";
+        form.querySelector(".err").textContent = error;
+        if (error) return;
+        const ok = room
+          ? await this._send("assign", { items: Object.fromEntries(ids.map((id) => [id, room.area_id])) })
+          : await this._send("areas/create", { name, items: ids });
+        if (!ok) return;
+        this._dialog.close();
+        this._toast(room ? "Geräte hinzugefügt" : `${name} ist angelegt`);
+      }
+    );
+    let searched = "";
+    const update = () => {
+      const query = form.elements.search.value.trim().toLowerCase();
+      form.querySelectorAll(".kind").forEach((box) => {
+        const rows = [...box.querySelectorAll(".opt")];
+        rows.forEach((row) => (row.hidden = !row.dataset.name.includes(query)));
+        box.hidden = rows.every((row) => row.hidden);
+        const n = box.querySelectorAll("input:checked").length;
+        if (query !== searched) box.open = query ? !box.hidden : n > 0 || box === form.querySelector(".kind");
+        box.querySelector(".n").textContent = n ? `, ${n} gewählt` : "";
+      });
+      searched = query;
+    };
+    form.addEventListener("input", update);
+    // Enter im Suchfeld soll nicht speichern
+    form.elements.search.addEventListener("keydown", (ev) => ev.key === "Enter" && ev.preventDefault());
+  }
+
+  // Alle Geräte ohne Bereich auf einmal verteilen
+  async _assign() {
+    const result = await this._load("devices");
+    if (!result) return;
+    const items = result.items.filter((i) => !i.area_id && ["light", "motion", "remote"].includes(i.kind));
+    const guess = (name) => {
+      const text = ` ${name.toLowerCase()} `;
+      return result.areas
+        .filter((a) => text.includes(` ${a.name.toLowerCase()} `))
+        .sort((a, b) => b.name.length - a.name.length)[0]?.area_id;
+    };
+    let guessed = 0;
+    const row = (i) => {
+      const area = guess(i.name);
+      if (area) guessed += 1;
+      return `<label class="press"><span>${esc(i.name)}<small class="soft" style="display:block">${area ? "Vorschlag" : ""}</small></span>
+        <select data-item="${esc(i.id)}"><option value="">Kein Bereich</option>${result.areas
+          .map((a) => `<option value="${esc(a.area_id)}" ${a.area_id === area ? "selected" : ""}>${esc(a.name)}</option>`)
+          .join("")}</select></label>`;
+    };
+    const groups = ["light", "motion", "remote"]
+      .map((kind) => {
+        const mine = items.filter((i) => i.kind === kind);
+        return mine.length ? `<h3>${KINDS[kind]}</h3>${mine.map(row).join("")}` : "";
+      })
+      .join("");
+    const form = this._show(
+      `<h2>Geräte zuordnen</h2>
+      <p class="soft" style="margin:0">${
+        items.length
+          ? `Diese Geräte haben noch keinen Bereich. ${guessed ? "Wo der Name passt, ist schon einer vorgeschlagen, bitte kurz prüfen. " : ""}Die Zuordnung gilt in ganz Home Assistant.`
+          : "Alle Lichter, Melder und Taster haben schon einen Bereich."
+      }</p>
+      ${guessed ? `<div><button type="button" class="btn" data-clear>Vorschläge verwerfen</button></div>` : ""}
+      <div>${groups}</div>
+      <div class="foot"><button type="button" class="btn" data-back>Zurück</button><span class="grow"></span>
+        <button type="button" class="btn" data-close>${items.length ? "Abbrechen" : "Schließen"}</button>${items.length ? `<button class="btn main">Zuordnen</button>` : ""}</div>`,
+      async () => {
+        const chosen = Object.fromEntries([...form.querySelectorAll("[data-item]")].filter((x) => x.value).map((x) => [x.dataset.item, x.value]));
+        const count = Object.keys(chosen).length;
+        if (!count) return this._areas();
+        if (!(await this._send("assign", { items: chosen }))) return;
+        this._toast(count === 1 ? "1 Gerät zugeordnet" : `${count} Geräte zugeordnet`);
+        // Dort lassen sich Bereiche übernehmen, die jetzt Lichter haben
+        this._areas();
+      }
+    );
+    form.querySelector("[data-back]").addEventListener("click", () => this._areas());
+    form.querySelector("[data-clear]")?.addEventListener("click", (ev) => {
+      form.querySelectorAll("[data-item]").forEach((x) => (x.value = ""));
+      form.querySelectorAll(".press small").forEach((x) => (x.textContent = ""));
+      ev.target.remove();
     });
   }
 

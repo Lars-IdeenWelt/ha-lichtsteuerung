@@ -26,10 +26,12 @@ Beim Einrichten und auf der Seite **Lichtsteuerung** unter **Räume einrichten**
 von Home Assistant angezeigt. Lichter, Bewegungsmelder, Taster und Helligkeitssensoren kommen
 automatisch mit. Neue, verschobene oder umbenannte Geräte und Bereiche werden übernommen.
 
-- Voraussetzung: Die Geräte sind in **Einstellungen → Bereiche** einem Bereich zugeordnet.
+- **Geräte zuordnen:** verteilt alle Geräte ohne Bereich auf einmal. Passt der Name, ist der Bereich schon vorgeschlagen.
+- **Neuer Bereich:** legt einen Bereich in Home Assistant an, ordnet Geräte zu und richtet den Raum ein.
+- Alle Zuordnungen gelten in ganz Home Assistant, nicht nur hier.
 - Unerwünschte Geräte: Raum aufklappen → **Geräte** → abwählen.
-- Steckdosen werden nicht automatisch geschaltet. Hängt eine Lampe daran, ergänze sie in den
-  Einstellungen des Raums unter „Weitere Lichter“. Dasselbe gilt für nicht erkannte Taster.
+- Steckdosen werden nicht automatisch geschaltet. Hängt eine Lampe daran: Raum aufklappen →
+  **Geräte** → **Geräte ergänzen**. Nicht erkannte Taster ergänzt du in den Einstellungen des Raums.
 - Lichtgruppen werden ausgelassen, weil ihre Lampen schon einzeln enthalten sind.
 
 Bisherige Automationen für denselben Raum vorher deaktivieren, sonst arbeiten beide gegeneinander.

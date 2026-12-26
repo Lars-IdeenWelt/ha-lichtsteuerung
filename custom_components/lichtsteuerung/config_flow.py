@@ -226,7 +226,11 @@ class LichtConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(
             title=name,
             data={},
-            options={**DEFAULTS, CONF_AREA: area_id, CONF_LIGHTS: []},
+            options={
+                **DEFAULTS,
+                CONF_AREA: area_id,
+                CONF_LIGHTS: user_input.get(CONF_LIGHTS, []),
+            },
             subentries=default_segments(),
         )
 

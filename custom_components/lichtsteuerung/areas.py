@@ -36,13 +36,15 @@ class Devices:
     motion: list[str] = field(default_factory=list)
     lux: list[str] = field(default_factory=list)
     switches: list[str] = field(default_factory=list)
+    # Steckdosen und Relais werden nur vorgeschlagen, nie von selbst geschaltet
+    relays: list[str] = field(default_factory=list)
 
 
 def _class(entry: er.RegistryEntry) -> str | None:
     return entry.device_class or entry.original_device_class
 
 
-def is_z2m(device: dr.DeviceEntry) -> bool:
+def is_z2m(device: dr.AnyDeviceEntry) -> bool:
     """Ob das Gerät aus Zigbee2MQTT stammt."""
     return any(
         # Manche Integrationen vergeben Kennungen mit mehr oder weniger als zwei Teilen
@@ -53,17 +55,20 @@ def is_z2m(device: dr.DeviceEntry) -> bool:
     )
 
 
-def _is_group(entry: er.RegistryEntry, device: dr.DeviceEntry | None) -> bool:
-    """Gruppen auslassen, sonst würden deren Lampen doppelt geschaltet."""
-    return entry.platform == "group" or (
-        device is not None and is_z2m(device) and device.model == "Group"
+def _is_z2m_group(hass: HomeAssistant, device: dr.AnyDeviceEntry | None) -> bool:
+    if isinstance(device, dr.ChildDeviceEntry):
+        device = dr.async_get(hass).async_get(device.parent_device_id)
+    return (
+        isinstance(device, dr.DeviceEntry)
+        and is_z2m(device)
+        and device.model == "Group"
     )
 
 
-def _is_remote(device: dr.DeviceEntry, entries: list[er.RegistryEntry]) -> bool:
+def _is_remote(device: dr.AnyDeviceEntry, entries: list[er.RegistryEntry]) -> bool:
     if any(e.domain == "event" and _class(e) == "button" for e in entries):
         return True
-    if not is_z2m(device) or device.model == "Group":
+    if not is_z2m(device):
         return False
     battery = any(_class(e) == "battery" for e in entries)
     return battery and all(
@@ -73,37 +78,62 @@ def _is_remote(device: dr.DeviceEntry, entries: list[er.RegistryEntry]) -> bool:
     )
 
 
+def _kind(entry: er.RegistryEntry) -> str | None:
+    """Wofür die Entität taugt, None = nichts für die Lichtsteuerung."""
+    if entry.hidden_by or entry.entity_category:
+        return None
+    if entry.domain == "light":
+        return "lights"
+    if entry.domain == "switch":
+        return "relays"
+    if entry.domain == "binary_sensor" and _class(entry) in MOTION_CLASSES:
+        return "motion"
+    if entry.domain == "sensor" and _class(entry) == "illuminance":
+        return "lux"
+    return None
+
+
 @callback
 def scan(hass: HomeAssistant) -> dict[str | None, Devices]:
     """Alle brauchbaren Geräte nach Bereich sortiert, None = ohne Bereich."""
-    devices = {device.id: device for device in dr.async_get(hass).devices}
+    registry = dr.async_get(hass)
     found: dict[str | None, Devices] = {}
     by_device: dict[str, list[er.RegistryEntry]] = {}
 
     for entry in er.async_get(hass).entities.values():
         if entry.disabled_by or entry.platform == DOMAIN:
             continue
-        device = devices.get(entry.device_id) if entry.device_id else None
-        if device is not None:
-            by_device.setdefault(device.id, []).append(entry)
-        if entry.hidden_by or entry.entity_category:
+        if entry.device_id:
+            by_device.setdefault(entry.device_id, []).append(entry)
+        if (kind := _kind(entry)) is None:
             continue
-        area_id = entry.area_id or (device.area_id if device else None)
-        room = found.setdefault(area_id, Devices())
-        if entry.domain == "light" and not _is_group(entry, device):
-            room.lights.append(entry.entity_id)
-        elif entry.domain == "binary_sensor" and _class(entry) in MOTION_CLASSES:
-            room.motion.append(entry.entity_id)
-        elif entry.domain == "sensor" and _class(entry) == "illuminance":
-            room.lux.append(entry.entity_id)
+        # Gruppen auslassen, sonst würden deren Lampen doppelt geschaltet
+        if kind in ("lights", "relays") and (
+            entry.platform == "group"
+            or (
+                entry.device_id
+                and _is_z2m_group(hass, registry.async_get(entry.device_id))
+            )
+        ):
+            continue
+        # Berücksichtigt auch Untergeräte, die den Bereich vom Hauptgerät erben
+        area_id = er.async_get_effective_area_id(hass, entry)
+        getattr(found.setdefault(area_id, Devices()), kind).append(entry.entity_id)
 
     for device_id, entries in by_device.items():
-        device = devices[device_id]
-        if not device.disabled_by and _is_remote(device, entries):
-            found.setdefault(device.area_id, Devices()).switches.append(device_id)
+        device = registry.async_get(device_id)
+        if device and not device.disabled_by and _is_remote(device, entries):
+            area_id = dr.async_get_effective_area_id(hass, device)
+            found.setdefault(area_id, Devices()).switches.append(device_id)
 
     for room in found.values():
-        for ids in (room.lights, room.motion, room.lux, room.switches):
+        for ids in (
+            room.lights,
+            room.motion,
+            room.lux,
+            room.switches,
+            room.relays,
+        ):
             ids.sort()
     return found
 
@@ -141,3 +171,45 @@ def area_name(hass: HomeAssistant, area_id: str) -> str | None:
     """Name eines Bereichs."""
     area = ar.async_get(hass).async_get_area(area_id)
     return area.name if area else None
+
+
+def _move_device(hass: HomeAssistant, device_id: str, area_id: str) -> None:
+    registry = dr.async_get(hass)
+    device = registry.async_get(device_id)
+    if isinstance(device, dr.ChildDeviceEntry):
+        registry.async_update_child_device(device_id, area_id=area_id)
+    elif device is not None:
+        registry.async_update_device(device_id, area_id=area_id)
+
+
+@callback
+def assign(hass: HomeAssistant, item: str, area_id: str) -> None:
+    """Ein Gerät oder eine Entität in Home Assistant einem Bereich zuordnen."""
+    entities = er.async_get(hass)
+    if "." not in item:
+        _move_device(hass, item, area_id)
+        return
+    if (entry := entities.async_get(item)) is None:
+        return
+    if er.async_get_effective_area_id(hass, entry) == area_id:
+        return
+    if entry.device_id is None:
+        entities.async_update_entity(item, area_id=area_id)
+        return
+    kind = _kind(entry)
+    siblings = [
+        other
+        for other in er.async_entries_for_device(entities, entry.device_id)
+        if other.entity_id != item and _kind(other) == kind
+    ]
+    if siblings:
+        # Mehrfachgeräte können Lampen in verschiedenen Räumen schalten
+        try:
+            entities.async_update_entity(item, area_id=area_id)
+        except ValueError:
+            pass  # Ohne eigenen Namen gilt der Bereich des Geräts
+        else:
+            return
+    if entry.area_id is not None:
+        entities.async_update_entity(item, area_id=None)
+    _move_device(hass, entry.device_id, area_id)
