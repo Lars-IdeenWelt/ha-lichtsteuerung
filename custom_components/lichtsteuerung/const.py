@@ -25,6 +25,8 @@ CONF_TRANSITION = "transition"
 CONF_Z2M_TOPIC = "z2m_topic"
 # Was außerhalb aller Einträge des Zeitplans gilt
 CONF_OUTSIDE = "outside"
+# Lampen, die warm und kalt vertauschen
+CONF_SWAP_WHITE = "swap_white"
 
 CONF_DAYS = "days"
 CONF_START_TYPE = "start_type"

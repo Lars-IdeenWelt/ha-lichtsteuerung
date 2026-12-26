@@ -241,3 +241,23 @@ async def test_outside_and_gap(room, ws):
     await room.set(PIR, "off")
     await room.set(PIR, "on")
     assert room.pct() == 100
+
+
+async def test_swap_white(room, ws):
+    """Vertauschte Lampen bekommen den gespiegelten Weißton, andere nicht."""
+    plan = ("Abend", {"time": "00:00:00", "kelvin": 2700})
+    await room.setup([plan])
+    entry_id = room.entry.entry_id
+    msg = await ws("swap_white", entry_id=entry_id, light=LAMP, value=True)
+    assert msg["success"]
+    room.calls.clear()
+    await room.set(PIR, "on")
+    sent = {
+        light: data["color_temp_kelvin"]
+        for _, data in room.calls
+        for light in data["entity_id"]
+    }
+    assert sent == {LAMP: 3528, STRIP: 2700}
+    assert room.on(LAMP) and room.on(STRIP) and room.status == "auto"
+    await ws("swap_white", entry_id=entry_id, light=LAMP, value=False)
+    assert room.entry.options["swap_white"] == []

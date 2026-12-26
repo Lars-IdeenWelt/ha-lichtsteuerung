@@ -13,6 +13,8 @@ from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_BRIGHTNESS_PCT,
     ATTR_COLOR_TEMP_KELVIN,
+    ATTR_MAX_COLOR_TEMP_KELVIN,
+    ATTR_MIN_COLOR_TEMP_KELVIN,
     ATTR_RGB_COLOR,
     ATTR_TRANSITION,
 )
@@ -55,6 +57,7 @@ from .const import (
     CONF_ONLY_DARK,
     CONF_OUTSIDE,
     CONF_PERSONS,
+    CONF_SWAP_WHITE,
     CONF_TRANSITION,
     CONF_WARN,
     CONF_Z2M_TOPIC,
@@ -103,6 +106,7 @@ class RoomController:
         self._manual_off = float(opts[CONF_MANUAL_OFF]) * 60
         self._transition = float(opts[CONF_TRANSITION])
         self._z2m_topic: str = opts[CONF_Z2M_TOPIC].strip("/")
+        self._swap_white = set(opts.get(CONF_SWAP_WHITE, ()))
         self._outside_off = opts[CONF_OUTSIDE] == "off"
         self.segments = [
             Segment.from_data(sub.title, sub.data, sub.subentry_id)
@@ -731,7 +735,21 @@ class RoomController:
             data[ATTR_RGB_COLOR] = list(color)
         elif kelvin:
             data[ATTR_COLOR_TEMP_KELVIN] = kelvin
-        self._command(lights, True, data)
+            for light in [x for x in lights if x in self._swap_white]:
+                turned = {**data, ATTR_COLOR_TEMP_KELVIN: self._swapped(light, kelvin)}
+                self._command([light], True, turned)
+            lights = [x for x in lights if x not in self._swap_white]
+        if lights:
+            self._command(lights, True, data)
+
+    def _swapped(self, light: str, kelvin: int) -> int:
+        """Weißton spiegeln, in Mired wie die Lampe selbst rechnet."""
+        state = self.hass.states.get(light)
+        attrs = state.attributes if state else {}
+        low = attrs.get(ATTR_MIN_COLOR_TEMP_KELVIN) or 2000
+        high = attrs.get(ATTR_MAX_COLOR_TEMP_KELVIN) or 6500
+        kelvin = min(high, max(low, kelvin))
+        return min(high, max(low, round(1 / (1 / low + 1 / high - 1 / kelvin))))
 
     @callback
     def _turn_off(self, lights: list[str]) -> None:

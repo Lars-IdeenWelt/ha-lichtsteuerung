@@ -48,6 +48,8 @@ Helligkeit. Ein Tipp auf den Raum öffnet drei Reiter:
 
 Alle Benutzer können Licht, Automatik und Nachlaufzeit bedienen. Zeitplan, Geräte und Tasten ändern nur Administratoren.
 
+Leuchtet eine Lampe bei „Warm“ kalt, hilft bei dieser Lampe der Haken „Warm und kalt tauschen“. Er gilt auch für die Automatik.
+
 ## Zeitplan
 
 Jeder Eintrag heißt: **von, bis, diese Einstellung.** Neue Räume starten mit *Tag* (7 Uhr bis Sonnenuntergang, 100 %),

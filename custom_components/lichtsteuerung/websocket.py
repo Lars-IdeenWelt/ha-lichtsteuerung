@@ -41,6 +41,7 @@ from .const import (
     CONF_OFFSET,
     CONF_OUTSIDE,
     CONF_START_TYPE,
+    CONF_SWAP_WHITE,
     CONF_TIME,
     DOMAIN,
     SIGNAL_UPDATED,
@@ -97,6 +98,7 @@ def async_register_commands(hass: HomeAssistant) -> None:
         ws_assign,
         ws_create_area,
         ws_outside,
+        ws_swap_white,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -199,6 +201,7 @@ def _room(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
             for sub in entry.subentries.values()
             if sub.subentry_type == SUBENTRY_SEGMENT
         ],
+        "swap_white": entry.options.get(CONF_SWAP_WHITE, []),
         "outside": entry.options.get(CONF_OUTSIDE, "motion"),
     }
 
@@ -646,4 +649,27 @@ def ws_outside(hass, connection, msg) -> None:
     if (entry := _find(hass, connection, msg)) is None:
         return
     _set_outside(hass, entry, msg["value"])
+    connection.send_result(msg["id"])
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/swap_white",
+        vol.Required("entry_id"): str,
+        vol.Required("light"): cv.entity_id,
+        vol.Required("value"): bool,
+    }
+)
+@callback
+def ws_swap_white(hass, connection, msg) -> None:
+    """Merken, dass eine Lampe warm und kalt vertauscht."""
+    if (entry := _find(hass, connection, msg)) is None:
+        return
+    lights = {*entry.options.get(CONF_SWAP_WHITE, [])} - {msg["light"]}
+    if msg["value"]:
+        lights.add(msg["light"])
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, CONF_SWAP_WHITE: sorted(lights)}
+    )
     connection.send_result(msg["id"])

@@ -47,6 +47,7 @@ from .const import (
     CONF_OUTSIDE,
     CONF_PERSONS,
     CONF_START_TYPE,
+    CONF_SWAP_WHITE,
     CONF_SWITCHES,
     CONF_TIME,
     CONF_TRANSITION,
@@ -332,7 +333,7 @@ class LichtOptionsFlow(OptionsFlow):
             # Belegung und Abwahl werden auf der eigenen Seite gepflegt
             kept = {
                 key: self.config_entry.options[key]
-                for key in (CONF_BUTTONS, CONF_EXCLUDE, CONF_OUTSIDE)
+                for key in (CONF_BUTTONS, CONF_EXCLUDE, CONF_OUTSIDE, CONF_SWAP_WHITE)
                 if key in self.config_entry.options
             }
             return self.async_create_entry(data={**self._data, **user_input, **kept})

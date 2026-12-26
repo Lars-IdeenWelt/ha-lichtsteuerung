@@ -114,6 +114,8 @@ const overlaps = (plan) => {
     ranges.slice(i + 1).some((b) => a.days.some((d) => b.days.includes(d)) && a.parts.some(([x, y]) => b.parts.some(([u, v]) => x < v && u < y)))
   );
 };
+// Manche Lampen vertauschen warm und kalt, gespiegelt wird wie in der Lampe in Mired
+const swapKelvin = (k, min, max) => Math.min(max, Math.max(min, Math.round(1 / (1 / min + 1 / max - 1 / Math.min(max, Math.max(min, k))))));
 const COLOR_MODES = ["hs", "xy", "rgb", "rgbw", "rgbww"];
 const WHITES = [
   ["Kerze", 2200],
@@ -496,9 +498,13 @@ class LichtsteuerungPanel extends HTMLElement {
     const on = held.on ?? state?.state === "on";
     const canColor = modes.some((m) => COLOR_MODES.includes(m));
     const hs = held.hs || (a.hs_color ? a.hs_color.map(Math.round) : null);
-    const kelvin = held.kelvin || a.color_temp_kelvin || null;
+    const min = a.min_color_temp_kelvin || 2000;
+    const max = a.max_color_temp_kelvin || 6500;
+    const swapped = this._rooms.some((r) => r.swap_white?.includes(id));
+    const reported = a.color_temp_kelvin || null;
+    const kelvin = held.kelvin || (swapped && reported ? swapKelvin(reported, min, max) : reported);
     const colored = held.hs ? true : held.kelvin ? false : COLOR_MODES.includes(a.color_mode);
-    const rgb = held.hs ? css(hsToRgb(held.hs)) : held.kelvin ? tint(held.kelvin) : a.rgb_color ? css(a.rgb_color) : tint(kelvin);
+    const rgb = held.hs ? css(hsToRgb(held.hs)) : held.kelvin || (swapped && !colored && kelvin) ? tint(kelvin) : a.rgb_color ? css(a.rgb_color) : tint(kelvin);
     return {
       id,
       on,
@@ -506,8 +512,9 @@ class LichtsteuerungPanel extends HTMLElement {
       dims: modes.some((m) => !["onoff", "unknown"].includes(m)),
       bri: held.bri ?? (on && a.brightness ? Math.max(1, Math.round(a.brightness / 2.55)) : null),
       canTemp: modes.includes("color_temp"),
-      min: a.min_color_temp_kelvin || 2000,
-      max: a.max_color_temp_kelvin || 6500,
+      min,
+      max,
+      swapped,
       canColor,
       colored,
       kelvin,
@@ -528,10 +535,12 @@ class LichtsteuerungPanel extends HTMLElement {
       if (values.hs && lamp.canColor) data.hs_color = values.hs;
       if (values.effect && lamp.effects.includes(values.effect)) data.effect = values.effect;
       if (lamp.gone || !Object.keys(data).length) continue;
+      const wanted = data.color_temp_kelvin;
+      if (wanted && lamp.swapped) data.color_temp_kelvin = swapKelvin(wanted, lamp.min, lamp.max);
       const before = this._hold[lamp.id]?.until > Date.now() ? this._hold[lamp.id] : {};
       const next = { ...before, on: true, until: Date.now() + 3000 };
       if (data.brightness_pct) next.bri = data.brightness_pct;
-      if (data.color_temp_kelvin) Object.assign(next, { kelvin: data.color_temp_kelvin, hs: null });
+      if (wanted) Object.assign(next, { kelvin: wanted, hs: null });
       if (data.hs_color) Object.assign(next, { hs: data.hs_color, kelvin: null });
       this._hold[lamp.id] = next;
       const key = JSON.stringify(data);
@@ -728,7 +737,8 @@ class LichtsteuerungPanel extends HTMLElement {
       parts.push(`<div><div class="cap"><span>Weißton</span><output>${now ? `${now} K` : ""}</output></div>${this._slider("kelvin", key, temps, "Weißton")}</div>
         <div class="chips">${WHITES.filter(([, k]) => k >= min - 200 && k <= max + 500)
           .map(([name, k]) => `<button class="chip" data-key="w${k}-${esc(key)}" data-kelvin="${k}" data-ids="${ids(temps)}"><i style="--c:${tint(k)}"></i>${name}</button>`)
-          .join("")}</div>`);
+          .join("")}</div>
+        ${this._admin && lamps.length === 1 && key === lamps[0].id ? `<label class="opt"><input type="checkbox" data-key="swap-${esc(key)}" data-swap="${esc(key)}" ${lamps[0].swapped ? "checked" : ""}><span>Warm und kalt tauschen<small>Falls die Lampe bei „Warm“ kalt leuchtet</small></span></label>` : ""}`);
     }
     if (tone === "color" && colors.length) {
       parts.push(`<div class="sws">${(temps.length ? COLORS : [["Weiß", 0, 0], ...COLORS]).map(
@@ -908,6 +918,17 @@ class LichtsteuerungPanel extends HTMLElement {
 
   // ------------------------------------------------------------ Bedienung
 
+  // Danach denselben Weißton neu einstellen, damit man das Ergebnis sofort sieht
+  async _swap(id, value) {
+    const lamp = this._lamp(id);
+    if (!(await this._send("swap_white", { entry_id: this._room().entry_id, light: id, value }))) return;
+    for (const r of this._rooms) {
+      if (r.lights.includes(id)) r.swap_white = [...(r.swap_white || []).filter((x) => x !== id), ...(value ? [id] : [])];
+    }
+    if (lamp.on && !lamp.colored && lamp.kelvin) this._apply([id], { kelvin: lamp.kelvin });
+    else this._render();
+  }
+
   // Beim Ziehen nur die Anzeige am Regler mitführen
   _slide(input) {
     if (input.type !== "range") return;
@@ -920,6 +941,8 @@ class LichtsteuerungPanel extends HTMLElement {
   _changed(input) {
     if (input.dataset.enable) {
       this._send("settings", { entry_id: input.dataset.enable, enabled: input.checked });
+    } else if (input.dataset.swap) {
+      this._swap(input.dataset.swap, input.checked);
     } else if ("outside" in input.dataset) {
       this._send("outside", { entry_id: this._room().entry_id, value: input.value });
     } else if (input.dataset.effect) {
