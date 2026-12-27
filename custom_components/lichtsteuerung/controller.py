@@ -96,6 +96,10 @@ class RoomController:
         # Schon gedrückte Tasten, für alle Räume gemeinsam
         self.seen: dict[str, list[str]] = hass.data.setdefault(DOMAIN, {})
         self.last_press: dict[str, Any] | None = None
+        # Letzte Helligkeit je Lampe und der Eintrag im Zeitplan, der dabei galt
+        self._levels: dict[str, tuple[int, Segment | None]] = hass.data.setdefault(
+            f"{DOMAIN}_levels", {}
+        )
         self.persons: list[str] = opts.get(CONF_PERSONS, [])
         self.lux_sensor = self.devices.lux[0] if self.devices.lux else None
         self._only_dark: bool = opts[CONF_ONLY_DARK]
@@ -125,6 +129,7 @@ class RoomController:
         self.next_segment: Segment | None = None
         self.next_start: datetime | None = None
 
+        self._dimming = False
         self.started = False
         self._listeners: list[Callable[[], None]] = []
         self._unsubs: list[CALLBACK_TYPE] = []
@@ -160,6 +165,9 @@ class RoomController:
 
         self.started = True
         self._load_segment()
+        for light in self.lights:
+            if light not in self._levels:
+                self._remember(light)
         if self._any_on():
             self._adopt_lit()
         elif self.restored_mode == RoomMode.MANUAL_OFF:
@@ -583,13 +591,7 @@ class RoomController:
         if self._expected.get(light):
             self._turn_off([light])
         else:
-            segment = self.segment
-            self._turn_on(
-                [light],
-                segment.brightness if segment else 100,
-                segment.kelvin if segment else None,
-                segment.color if segment else None,
-            )
+            self._switch_on([light])
         lit = any(self._expected.values())
         self._set_mode(RoomMode.MANUAL_ON if lit else RoomMode.MANUAL_OFF)
 
@@ -612,10 +614,13 @@ class RoomController:
         elif command is Command.OFF:
             self._switch_off(RoomMode.MANUAL_OFF)
         elif command is Command.ON or not lit:
-            if lit and self.mode is RoomMode.MANUAL_ON:
-                self._turn_on(self.lights, 100, None)
-            else:
-                self._apply_segment()
+            plan = self._plan
+            targets = [x for x in self.lights if plan and x in plan.lights]
+            targets = targets or self.lights
+            if self.mode is not RoomMode.DIM:
+                # Was schon brennt, bleibt wie es ist
+                targets = [x for x in targets if not self._expected.get(x)]
+            self._switch_on(targets)
             self._set_mode(RoomMode.MANUAL_ON)
         else:
             self._step(15 if command is Command.BRIGHTER else -15)
@@ -639,6 +644,9 @@ class RoomController:
             if is_on and self.mode is RoomMode.OFF:
                 self._adopt_lit()
             return
+
+        if is_on and expected:
+            self._remember(light)
 
         # Eigene Befehle tragen nie eine Benutzer-ID
         by_user = new.context.user_id is not None
@@ -708,6 +716,37 @@ class RoomController:
         if manual:
             self._manual_change()
 
+    @property
+    def _plan(self) -> Segment | None:
+        """Eintrag im Zeitplan, nach dem sich auch Taster richten."""
+        if not self.enabled or self._segment_mode is SegmentMode.OFF:
+            return None
+        return self.segment
+
+    @callback
+    def _remember(self, light: str) -> None:
+        """Helligkeit merken, außer sie ist nur die Vorwarnung."""
+        level = self._brightness(light)
+        if level and self.mode is not RoomMode.DIM and not self._dimming:
+            self._levels[light] = (level, self.segment)
+
+    @callback
+    def _switch_on(self, lights: list[str]) -> None:
+        """Von Hand einschalten: letzte Helligkeit, sofern der Plan nichts Neues will."""
+        plan = self._plan
+        planned: list[str] = []
+        levels: dict[int | None, list[str]] = {}
+        for light in lights:
+            level, segment = self._levels.get(light, (None, None))
+            if plan and (level is None or segment != plan):
+                planned.append(light)
+            else:
+                levels.setdefault(level, []).append(light)
+        if plan and planned:
+            self._turn_on(planned, plan.brightness, plan.kelvin, plan.color)
+        for level, same in levels.items():
+            self._turn_on(same, level)
+
     @callback
     def _apply_segment(self) -> None:
         """Licht passend zum aktuellen Zeitabschnitt einschalten."""
@@ -726,11 +765,13 @@ class RoomController:
     def _turn_on(
         self,
         lights: list[str],
-        brightness: int,
+        brightness: int | None,
         kelvin: int | None = None,
         color: tuple[int, ...] | None = None,
     ) -> None:
-        data: dict[str, Any] = {ATTR_BRIGHTNESS_PCT: brightness}
+        data: dict[str, Any] = {}
+        if brightness:
+            data[ATTR_BRIGHTNESS_PCT] = brightness
         if color:
             data[ATTR_RGB_COLOR] = list(color)
         elif kelvin:
@@ -799,10 +840,13 @@ class RoomController:
     def _dim(self) -> bool:
         """Vorwarnung vor dem Ausschalten. False, wenn nichts dimmbar ist."""
         dimmed = False
+        # Manche Lampen melden sich zurück, bevor der Modus gewechselt hat
+        self._dimming = True
         for light in self.lights:
             if (level := self._brightness(light)) is not None and level > 2:
                 self._command([light], True, {ATTR_BRIGHTNESS_PCT: max(1, level // 3)})
                 dimmed = True
+        self._dimming = False
         return dimmed
 
     @callback

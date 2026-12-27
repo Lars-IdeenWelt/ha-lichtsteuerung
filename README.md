@@ -88,7 +88,7 @@ Vorgabe, solange nichts anderes eingestellt ist:
 
 | Taste | Wirkung |
 |---|---|
-| An | Licht passend zur Tageszeit, nochmal drücken = alles auf 100 % |
+| An | Licht mit der letzten Helligkeit. Beginnt im Zeitplan ein neuer Eintrag, gilt beim nächsten Einschalten dessen Helligkeit |
 | Aus | Aus, Bewegung schaltet vorerst nicht mehr ein |
 | Einfacher Druck / Toggle | An oder aus |
 | 4-fach-Taster | 1 = An, 2 = Aus, 3 = Heller, 4 = Dunkler |

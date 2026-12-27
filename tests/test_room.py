@@ -263,6 +263,67 @@ async def test_buttons(room):
         assert (room.on(), room.status) == (on, status), command
 
 
+async def test_button_keeps_brightness(room):
+    """Aus und wieder an ändert die Helligkeit nicht."""
+    await room.setup([DAY, NIGHT])
+    ctl = room.entry.runtime_data
+
+    async def press(command):
+        ctl.handle_command(command)
+        await room.hass.async_block_till_done()
+
+    await press(Command.TOGGLE)
+    assert room.pct() == 100  # Plan
+    room.lamp(LAMP, "on", 77, user="ich")
+    room.lamp(STRIP, "on", 128, user="ich")
+    await room.hass.async_block_till_done()
+    await press(Command.ON)
+    assert (room.pct(LAMP), room.pct(STRIP)) == (30, 50)
+    for _ in range(2):
+        await press(Command.TOGGLE)
+        assert not room.on()
+        await press(Command.TOGGLE)
+        assert (room.pct(LAMP), room.pct(STRIP)) == (30, 50)
+    await press(Command.OFF)
+    room.freezer.move_to("2026-12-16 22:00:01+00:00")
+    await room.wait(1)
+    await press(Command.TOGGLE)
+    assert room.pct(STRIP) == 10  # Nachts gilt wieder der Plan
+
+
+async def test_button_ignores_plan_without_automatic(room):
+    """Ohne Automatik bestimmt der Zeitplan keine Helligkeit."""
+    await room.setup([DAY], lights=(LAMP,))
+    ctl = room.entry.runtime_data
+    ctl.set_enabled(False)
+    room.calls.clear()
+    ctl.handle_command(Command.TOGGLE)
+    await room.hass.async_block_till_done()
+    assert room.on() and "brightness_pct" not in room.calls[0][1]
+    room.lamp(LAMP, "on", 51, user="ich")
+    await room.hass.async_block_till_done()
+    ctl.handle_command(Command.TOGGLE)
+    await room.hass.async_block_till_done()
+    ctl.handle_command(Command.TOGGLE)
+    await room.hass.async_block_till_done()
+    assert room.pct() == 20
+
+
+async def test_warning_level_is_not_remembered(room):
+    """Die Vorwarnung vor dem Ausschalten ist keine gewünschte Helligkeit."""
+    await room.setup([DAY], lights=(LAMP,))
+    await room.set(PIR, "on")
+    room.entry.runtime_data.delay_minutes = 1
+    await room.set(PIR, "off")
+    await room.wait(61)
+    assert room.status == "dim" and room.pct() == 33
+    await room.wait(20)
+    assert not room.on()
+    room.entry.runtime_data.handle_command(Command.ON)
+    await room.hass.async_block_till_done()
+    assert room.pct() == 100
+
+
 async def test_automatic_switch_and_number(room):
     await room.setup()
     switch = next(
