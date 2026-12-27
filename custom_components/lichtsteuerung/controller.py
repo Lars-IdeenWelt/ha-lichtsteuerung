@@ -48,9 +48,13 @@ from homeassistant.util import dt as dt_util
 from .areas import devices_for, is_z2m
 from .buttons import LIGHT_PREFIX, Command, is_press, parse_action
 from .const import (
+    CONF_BRIGHTNESS,
     CONF_BUTTONS,
+    CONF_COLOR,
     CONF_CONFIRM,
     CONF_HOLD,
+    CONF_KELVIN,
+    CONF_LIGHTS,
     CONF_MANUAL_OFF,
     CONF_MANUAL_ON,
     CONF_MIN_SENSORS,
@@ -92,10 +96,17 @@ class RoomController:
         self.motion = self.devices.motion
         self.hold: list[str] = opts.get(CONF_HOLD, [])
         self.switches = self.devices.switches
-        self.button_map: dict[str, dict[str, str]] = opts.get(CONF_BUTTONS, {})
+        self.button_map: dict[str, dict[str, str | dict[str, Any]]] = opts.get(
+            CONF_BUTTONS, {}
+        )
         # Schon gedrückte Tasten, für alle Räume gemeinsam
         self.seen: dict[str, list[str]] = hass.data.setdefault(DOMAIN, {})
         self.last_press: dict[str, Any] | None = None
+        # Taste, deren eigene Einstellung im Raum gerade gilt. None = keine,
+        # fehlt nach einem Neustart
+        self._presets: dict[str, str | None] = hass.data.setdefault(
+            f"{DOMAIN}_presets", {}
+        )
         # Letzte Helligkeit je Lampe und der Eintrag im Zeitplan, der dabei galt
         self._levels: dict[str, tuple[int, Segment | None]] = hass.data.setdefault(
             f"{DOMAIN}_levels", {}
@@ -327,6 +338,8 @@ class RoomController:
     @callback
     def _set_mode(self, mode: RoomMode) -> None:
         """Zustand wechseln, Zeit neu starten."""
+        if self.enabled and mode in (RoomMode.OFF, RoomMode.AUTO):
+            self._presets[self.entry.entry_id] = None
         self._cancel_timer()
         self.mode = mode
         self._sync_timer()
@@ -376,6 +389,7 @@ class RoomController:
     @callback
     def set_enabled(self, enabled: bool) -> None:
         """Automatik ein- oder ausschalten."""
+        self._presets[self.entry.entry_id] = None
         self.enabled = enabled
         if not self.started:
             return
@@ -558,7 +572,7 @@ class RoomController:
         if event_type := new.attributes.get("event_type"):
             self._button(device_id, f"{prefix}{event_type}")
 
-    def button_command(self, device_id: str, action: str) -> str:
+    def button_command(self, device_id: str, action: str) -> str | dict[str, Any]:
         """Wirksame Belegung einer Taste."""
         custom = self.button_map.get(device_id, {}).get(action)
         return custom or parse_action(action) or Command.NONE
@@ -577,11 +591,54 @@ class RoomController:
         }
         command = self.button_command(device_id, action)
         _LOGGER.debug("%s: Taste %r -> %s", self.entry.title, action, command)
-        if command.startswith(LIGHT_PREFIX):
+        if isinstance(command, dict):
+            self._press_preset(f"{device_id} {action}", command)
+        elif command.startswith(LIGHT_PREFIX):
             self._toggle_light(command.removeprefix(LIGHT_PREFIX))
         else:
             self.handle_command(Command(command))
         async_dispatcher_send(self.hass, SIGNAL_UPDATED)
+
+    @callback
+    def _press_preset(self, key: str, preset: dict[str, Any]) -> None:
+        """Eigene Einstellung einer Taste, der nächste Druck nimmt sie zurück."""
+        if not self.started:
+            return
+        entry_id, again = self.entry.entry_id, preset["again"]
+        pause, light = preset["pause"], preset["light"]
+        if pause:
+            # Nach einem Neustart ist nur noch bekannt, dass die Automatik aus ist
+            active = not self.enabled and self._presets.get(entry_id, key) == key
+        else:
+            active = self._presets.get(entry_id) == key
+            if light == "on":
+                active = active and self._any_on()
+        if active and again != "repeat":
+            self.enabled = self.enabled or pause
+            self._presets[entry_id] = None
+            if again == "off":
+                self._switch_off(RoomMode.MANUAL_OFF)
+            else:
+                self.resume()
+            return
+
+        if pause:
+            self.enabled = False
+        self._presets[entry_id] = key
+        if light == "off":
+            self._switch_off(RoomMode.MANUAL_OFF)
+            return
+        if light == "on":
+            chosen = [x for x in self.lights if x in preset.get(CONF_LIGHTS, ())]
+            color = preset.get(CONF_COLOR)
+            self._turn_on(
+                chosen or self.lights,
+                preset[CONF_BRIGHTNESS],
+                preset.get(CONF_KELVIN),
+                tuple(color) if color else None,
+            )
+        lit = any(self._expected.values())
+        self._set_mode(RoomMode.MANUAL_ON if lit else RoomMode.MANUAL_OFF)
 
     @callback
     def _toggle_light(self, light: str) -> None:
@@ -610,6 +667,9 @@ class RoomController:
             self._turn_on(self.lights, 100, None)
             self._set_mode(RoomMode.MANUAL_ON)
         elif command is Command.RESUME:
+            # Hat eine Taste die Automatik pausiert, läuft sie jetzt wieder
+            if self._presets.get(self.entry.entry_id):
+                self.enabled = True
             self.resume()
         elif command is Command.OFF:
             self._switch_off(RoomMode.MANUAL_OFF)

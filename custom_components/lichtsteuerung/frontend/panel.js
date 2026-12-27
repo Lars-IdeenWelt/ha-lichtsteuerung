@@ -84,11 +84,17 @@ const spanText = (s) => {
   const to = whenText(s.end_type, s.end_time, s.end_offset, s.to);
   return from === to ? (s.start_type === "time" && from === "00:00" ? "Ganzer Tag" : `Ab ${from}, 24 Stunden`) : `${from} bis ${to}`;
 };
-const whiteName = (k) => (k < 2450 ? "Kerzenlicht" : k < 3350 ? "Warmweiß" : k < 5000 ? "Neutralweiß" : "Tageslicht");
+const whiteName = (k) => (k < 2450 ? "Kerzenlicht" : k < 3350 ? "Warmweiß" : k < 5000 ? "Neutralweiß" : "Kaltweiß");
 const lightText = (s) =>
   s.mode === "off"
     ? "Automatik macht Pause"
     : `${s.brightness} %${s.color ? ", Farbe" : s.kelvin ? `, ${whiteName(s.kelvin)}` : ""}, ${{ motion: "bei Bewegung", on: "die ganze Zeit an", hold: "nur per Schalter" }[s.mode]}`;
+const presetText = (c) => {
+  const light = { on: `Licht ${c.brightness} %${c.color ? ", Farbe" : c.kelvin ? `, ${whiteName(c.kelvin)}` : ""}`, off: "Licht aus", keep: "Licht bleibt" }[c.light];
+  return `${light}${c.pause ? ", Automatik aus" : ""}`;
+};
+const againText = (c) =>
+  ({ auto: c.pause ? "Automatik wieder an" : "zurück zur Automatik", off: `Licht aus${c.pause ? ", Automatik wieder an" : ""}`, repeat: "dasselbe noch einmal" })[c.again];
 const partOfDay = (s) => {
   if (s.start_type !== "time") return s.start_type === "sunrise" ? "Morgen" : "Abend";
   const hour = Number(s.time.slice(0, 2));
@@ -265,6 +271,7 @@ input[type=text], input[type=time], input[type=number] { font:inherit; width:100
 dialog form, .foot { background:var(--surface); }
 .press { display:flex; align-items:center; gap:12px; min-height:52px; padding:4px 8px; border-radius:8px; }
 .press span { flex:1; } .press.hot { background:color-mix(in srgb, var(--accent) 18%, transparent); }
+.own { display:flex; align-items:center; gap:12px; margin:0 0 8px; padding:0 8px 8px; }
 select { font:inherit; min-height:44px; max-width:60%; padding:0 10px; border:1px solid var(--soft); border-radius:8px; color:inherit; background:var(--surface); }
 details summary { cursor:pointer; min-height:32px; color:var(--soft); }
 .kind { border-top:1px solid var(--line); padding:4px 0; } .kind summary { padding:10px 0; font-weight:500; color:inherit; }
@@ -275,6 +282,32 @@ details ul { margin:4px 0 0; padding-left:20px; color:var(--soft); columns:2; }
 @media (max-width:600px) { header .txt { display:none; } details ul { columns:1; } .tabs button { flex:1; padding:0 6px; } }
 @media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
 `;
+
+// Helligkeit und Farbe in Zeitplan und Tastenbelegung
+const lightFields = (s, tones, hs) => `
+        <label><div class="lab">Helligkeit <output name="b"></output></div><span class="slider bri" style="--c:#ffd591"><input type="range" name="brightness" min="1" max="100" value="${s.brightness}"></span></label>
+        <fieldset ${tones.length < 2 ? "hidden" : ""}><legend>Farbe</legend><div class="chips">${tones.map(([k, v]) => `<button type="button" class="chip" data-tone="${k}">${v}</button>`).join("")}</div>
+          <label data-tone-for="white" class="slider" style="margin-top:12px;--bg:linear-gradient(to right,${[1800, 2700, 4000, 5200, 6500].map(tint).join(",")})"><span class="sr">Weißton</span>
+            <input type="range" name="kelvin" min="1800" max="6500" step="50" value="${s.kelvin || 2700}"></label>
+          <div data-tone-for="white" class="soft"><output name="k"></output></div>
+          <label data-tone-for="color" class="slider" style="margin-top:12px;--bg:linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)"><span class="sr">Farbton</span>
+            <input type="range" name="hue" min="0" max="359" value="${hs[0]}"></label>
+          <label data-tone-for="color" class="slider sat" style="margin-top:12px"><span class="sr">Kräftigkeit</span><input type="range" name="sat" min="0" max="100" value="${hs[1]}"></label>
+        </fieldset>`;
+const syncLight = (form, tone) => {
+  const f = form.elements;
+  f.b.value = `${f.brightness.value} %`;
+  f.k.value = `${whiteName(Number(f.kelvin.value))}, ${f.kelvin.value} K`;
+  form.querySelectorAll("[data-tone]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.tone === tone));
+  form.querySelectorAll("[data-tone-for]").forEach((b) => (b.hidden = b.dataset.toneFor !== tone));
+  form.querySelector(".sat").style.setProperty("--bg", `linear-gradient(to right,#fff,${css(hsToRgb([Number(f.hue.value), 100]))})`);
+  form.querySelector(".bri").style.setProperty("--v", `${f.brightness.value}%`);
+};
+const readTone = (form, tone) => {
+  const f = form.elements;
+  if (tone === "white") return { kelvin: Number(f.kelvin.value) };
+  return tone === "color" ? { color: hsToRgb([Number(f.hue.value), Number(f.sat.value)]) } : {};
+};
 
 class LichtsteuerungPanel extends HTMLElement {
   constructor() {
@@ -1025,7 +1058,7 @@ class LichtsteuerungPanel extends HTMLElement {
       ev.preventDefault();
       onSubmit(form);
     });
-    form.querySelector("[data-close]").addEventListener("click", () => this._dialog.close());
+    form.querySelector("[data-close]")?.addEventListener("click", () => this._dialog.close());
     if (!this._dialog.open) this._dialog.showModal();
     this._dialog.scrollTop = 0;
     return form;
@@ -1041,6 +1074,14 @@ class LichtsteuerungPanel extends HTMLElement {
     return [last.to, next.from];
   }
 
+  // Nur anbieten, was mindestens eine Lampe kann
+  _tones(room, current) {
+    const lamps = room.lights.map((id) => this._lamp(id));
+    return [["none", "Nicht ändern"], ["white", "Weißton"], ["color", "Farbe"]].filter(
+      ([k]) => k === "none" || k === current || lamps.some((l) => l.gone || (k === "white" ? l.canTemp : l.canColor))
+    );
+  }
+
   _edit(room, segment) {
     const [from, to] = this._free(room);
     const s = segment || {
@@ -1052,10 +1093,7 @@ class LichtsteuerungPanel extends HTMLElement {
     let chosenDays = preset();
     const hs = s.color ? rgbToHs(s.color) : [30, 80];
     let tone = s.color ? "color" : s.kelvin ? "white" : "none";
-    const lamps = room.lights.map((id) => this._lamp(id));
-    const tones = [["none", "Nicht ändern"], ["white", "Weißton"], ["color", "Farbe"]].filter(
-      ([k]) => k === "none" || k === tone || lamps.some((l) => l.gone || (k === "white" ? l.canTemp : l.canColor))
-    );
+    const tones = this._tones(room, tone);
     if (!segment && !tones.some(([k]) => k === "white")) tone = "none";
     const when = (label, prefix, type, time, offset) => {
       const steps = [...new Set([-120, -90, -60, -45, -30, -15, 0, 15, 30, 45, 60, 90, 120, offset])].sort((a, b) => a - b);
@@ -1075,15 +1113,7 @@ class LichtsteuerungPanel extends HTMLElement {
       <label><div class="lab">Licht geht an</div><select name="mode" style="width:100%;max-width:none">
         ${Object.entries(MODES).filter(([k]) => k === s.mode || room.motion.length || !["motion", "hold"].includes(k)).map(([k, v]) => `<option value="${k}" ${k === s.mode ? "selected" : ""}>${v}</option>`).join("")}</select></label>
       <div data-light style="display:grid;gap:16px">
-        <label><div class="lab">Helligkeit <output name="b"></output></div><span class="slider bri" style="--c:#ffd591"><input type="range" name="brightness" min="1" max="100" value="${s.brightness}"></span></label>
-        <fieldset ${tones.length < 2 ? "hidden" : ""}><legend>Farbe</legend><div class="chips">${tones.map(([k, v]) => `<button type="button" class="chip" data-tone="${k}">${v}</button>`).join("")}</div>
-          <label data-tone-for="white" class="slider" style="margin-top:12px;--bg:linear-gradient(to right,${[1800, 2700, 4000, 5200, 6500].map(tint).join(",")})"><span class="sr">Weißton</span>
-            <input type="range" name="kelvin" min="1800" max="6500" step="50" value="${s.kelvin || 2700}"></label>
-          <div data-tone-for="white" class="soft"><output name="k"></output></div>
-          <label data-tone-for="color" class="slider" style="margin-top:12px;--bg:linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)"><span class="sr">Farbton</span>
-            <input type="range" name="hue" min="0" max="359" value="${hs[0]}"></label>
-          <label data-tone-for="color" class="slider sat" style="margin-top:12px"><span class="sr">Kräftigkeit</span><input type="range" name="sat" min="0" max="100" value="${hs[1]}"></label>
-        </fieldset>
+        ${lightFields(s, tones, hs)}
       </div>
       <details class="kind" ${s.delay || s.lights?.length ? "open" : ""}><summary>Mehr</summary><div style="display:grid;gap:16px;padding-top:8px">
         <label><div class="lab">Name</div><input type="text" name="name" maxlength="50" value="${esc(s.name)}"></label>
@@ -1128,8 +1158,7 @@ class LichtsteuerungPanel extends HTMLElement {
         brightness: Number(f.brightness.value),
       };
       if (f.e_type.value !== "next") Object.assign(data, { end_type: f.e_type.value, end_time: f.e_time.value || "00:00", end_offset: Number(f.e_offset.value) });
-      if (tone === "white") data.kelvin = Number(f.kelvin.value);
-      if (tone === "color") data.color = hsToRgb([Number(f.hue.value), Number(f.sat.value)]);
+      Object.assign(data, readTone(form, tone));
       return data;
     };
     const update = () => {
@@ -1143,12 +1172,7 @@ class LichtsteuerungPanel extends HTMLElement {
         f[`${p}offset`].hidden = !["sunrise", "sunset"].includes(type);
       }
       form.querySelectorAll("[data-light]").forEach((b) => (b.hidden = f.mode.value === "off" || (b.matches("fieldset") && room.lights.length < 2)));
-      f.b.value = `${f.brightness.value} %`;
-      f.k.value = `${f.kelvin.value} K`;
-      form.querySelectorAll("[data-tone]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.tone === tone));
-      form.querySelectorAll("[data-tone-for]").forEach((b) => (b.hidden = b.dataset.toneFor !== tone));
-      form.querySelector(".sat").style.setProperty("--bg", `linear-gradient(to right,#fff,${css(hsToRgb([Number(f.hue.value), 100]))})`);
-      form.querySelector(".bri").style.setProperty("--v", `${f.brightness.value}%`);
+      syncLight(form, tone);
       f.delay.hidden = !f.use_delay.checked;
       const data = read();
       f.name.placeholder = partOfDay(data);
@@ -1423,10 +1447,77 @@ class LichtsteuerungPanel extends HTMLElement {
     );
     form.addEventListener("change", (ev) => {
       const { device, action } = ev.target.dataset;
+      if (action && ev.target.value === "preset") return void this._preset(this._rooms.find((x) => x.entry_id === room.entry_id) || room, device, action);
       if (action) this._send("button", { entry_id: this._buttonRoom, device_id: device, action, command: ev.target.value });
+    });
+    form.addEventListener("click", (ev) => {
+      const button = ev.target.closest("[data-preset]");
+      if (button) this._preset(this._rooms.find((x) => x.entry_id === room.entry_id) || room, button.dataset.device, button.dataset.preset);
     });
     this._dialog.addEventListener("close", () => (this._buttonRoom = null), { once: true });
     this._renderButtons();
+  }
+
+  // Eigene Einstellung für eine Taste
+  _preset(room, device_id, action) {
+    const old = room.switches.find((x) => x.device_id === device_id)?.actions.find((x) => x.action === action)?.command;
+    const s = typeof old === "object" ? old : { light: "on", brightness: 100, kelvin: 4000, pause: true, again: "auto" };
+    const hs = s.color ? rgbToHs(s.color) : [30, 80];
+    let tone = s.color ? "color" : s.kelvin ? "white" : "none";
+    const tones = this._tones(room, s === old ? tone : "none");
+    if (!tones.some(([k]) => k === tone)) tone = "none";
+    const picked = s.lights?.length ? s.lights : room.lights;
+    const select = (name, label, options, value) =>
+      `<label><div class="lab">${label}</div><select name="${name}" style="width:100%;max-width:none">${options
+        .map(([k, v]) => `<option value="${k}" ${k === value ? "selected" : ""}>${v}</option>`)
+        .join("")}</select></label>`;
+    const form = this._show(
+      `<h2>${esc(pressName(action))}</h2>
+      ${select("light", "Beim Drücken", [["on", "Licht an mit dieser Einstellung"], ["off", "Licht ausschalten"], ["keep", "Licht nicht ändern"]], s.light)}
+      <div data-light style="display:grid;gap:16px">
+        ${lightFields(s, tones, hs)}
+        <fieldset ${room.lights.length < 2 ? "hidden" : ""}><legend>Welche Lichter</legend>
+          ${room.lights.map((l) => `<label class="opt"><input type="checkbox" name="lights" value="${esc(l)}" ${picked.includes(l) ? "checked" : ""}>${esc(this._short(l, room))}</label>`).join("")}</fieldset>
+      </div>
+      <label class="sw"><input type="checkbox" name="pause" ${s.pause ? "checked" : ""}><i></i><span>Automatik ausschalten</span></label>
+      ${select("again", "Beim nächsten Drücken", [["auto", "Zurück zur Automatik"], ["off", "Licht aus"], ["repeat", "Dasselbe noch einmal"]], s.again)}
+      <p class="sum" aria-live="polite"></p>
+      <div class="err" role="alert"></div>
+      <div class="foot"><button type="button" class="btn" data-back>Zurück</button><span class="grow"></span><button class="btn main">Speichern</button></div>`,
+      async () => {
+        const lights = [...form.querySelectorAll("[name=lights]:checked")].map((x) => x.value);
+        const command = read();
+        const error =
+          command.light === "on" && !lights.length
+            ? "Bitte mindestens ein Licht wählen."
+            : command.light === "keep" && !command.pause
+              ? "So würde die Taste nichts tun. Bitte Licht oder Automatik ändern."
+              : "";
+        form.querySelector(".err").textContent = error;
+        if (error) return;
+        if (command.light === "on" && lights.length < room.lights.length) command.lights = lights;
+        if (await this._send("button", { entry_id: room.entry_id, device_id, action, command })) this._buttons(room);
+      }
+    );
+    const read = () => {
+      const f = form.elements;
+      return { light: f.light.value, brightness: Number(f.brightness.value), pause: f.pause.checked, again: f.again.value, ...readTone(form, tone) };
+    };
+    const update = () => {
+      const command = read();
+      form.querySelector("[data-light]").hidden = command.light !== "on";
+      syncLight(form, tone);
+      form.querySelector(".sum").innerHTML = `<b>1. Druck:</b> ${esc(presetText(command))}<br><b>2. Druck:</b> ${esc(againText(command))}`;
+    };
+    form.addEventListener("input", update);
+    form.addEventListener("click", (ev) => {
+      if (ev.target.dataset.tone) {
+        tone = ev.target.dataset.tone;
+        update();
+      }
+    });
+    form.querySelector("[data-back]").addEventListener("click", () => this._buttons(room));
+    update();
   }
 
   _renderButtons() {
@@ -1440,12 +1531,15 @@ class LichtsteuerungPanel extends HTMLElement {
         const rows = sw.actions
           .map((a) => {
             const lights = room.lights.map((l) => [`light:${l}`, `Nur ${this._name(l)}`]);
-            const options = [...Object.entries(COMMANDS), ...lights]
-              .map(([k, v]) => `<option value="${esc(k)}" ${k === a.command ? "selected" : ""}>${esc(v)}</option>`)
+            const own = typeof a.command === "object";
+            const options = [["preset", own ? "Eigene Einstellung" : "Eigene Einstellung …"], ...Object.entries(COMMANDS), ...lights]
+              .map(([k, v]) => `<option value="${esc(k)}" ${k === (own ? "preset" : a.command) ? "selected" : ""}>${esc(v)}</option>`)
               .join("");
             const hot = this._hot === `${sw.device_id} ${a.action}`;
             return `<label class="press${hot ? " hot" : ""}"><span>${esc(pressName(a.action))}</span>
-              <select data-key="${esc(sw.device_id + a.action)}" data-device="${esc(sw.device_id)}" data-action="${esc(a.action)}">${options}</select></label>`;
+              <select data-key="${esc(sw.device_id + a.action)}" data-device="${esc(sw.device_id)}" data-action="${esc(a.action)}">${options}</select></label>
+              ${own ? `<div class="own"><span class="grow">${esc(presetText(a.command))}<br><span class="soft">Nächster Druck: ${esc(againText(a.command))}</span></span>
+                <button type="button" class="btn" data-key="own-${esc(sw.device_id + a.action)}" data-device="${esc(sw.device_id)}" data-preset="${esc(a.action)}">Ändern</button></div>` : ""}`;
           })
           .join("");
         return `<h3>${esc(sw.name)}</h3>${rows || `<p class="soft">Noch keine Taste gedrückt</p>`}`;

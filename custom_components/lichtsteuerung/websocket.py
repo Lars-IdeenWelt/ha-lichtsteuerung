@@ -77,6 +77,20 @@ SEGMENT_SCHEMA = vol.Schema(
         vol.Optional(CONF_DELAY): vol.All(vol.Coerce(float), vol.Range(0.5, 120)),
     }
 )
+# Eigene Einstellung einer Taste
+PRESET_SCHEMA = vol.Schema(
+    {
+        vol.Required("light"): vol.In(["on", "off", "keep"]),
+        vol.Required("pause"): bool,
+        vol.Required("again"): vol.In(["auto", "off", "repeat"]),
+        vol.Required(CONF_BRIGHTNESS): vol.All(vol.Coerce(int), vol.Range(1, 100)),
+        vol.Optional(CONF_KELVIN): vol.All(vol.Coerce(int), vol.Range(1800, 6500)),
+        vol.Optional(CONF_COLOR): vol.All(
+            [vol.All(vol.Coerce(int), vol.Range(0, 255))], vol.Length(3, 3)
+        ),
+        vol.Optional(CONF_LIGHTS): [cv.entity_id],
+    }
+)
 _NAME = vol.All(str, vol.Strip, vol.Length(min=1, max=50))
 
 
@@ -394,7 +408,7 @@ def ws_copy(hass, connection, msg) -> None:
         vol.Required("entry_id"): str,
         vol.Required("device_id"): str,
         vol.Required("action"): vol.All(str, vol.Length(min=1, max=100)),
-        vol.Required("command"): str,
+        vol.Required("command"): vol.Any(str, PRESET_SCHEMA),
     }
 )
 @callback
@@ -403,7 +417,9 @@ def ws_button(hass, connection, msg) -> None:
     if (entry := _find(hass, connection, msg)) is None:
         return
     ctl, command = entry.runtime_data, msg["command"]
-    if command.startswith(LIGHT_PREFIX):
+    if isinstance(command, dict):
+        valid = True
+    elif command.startswith(LIGHT_PREFIX):
         valid = command.removeprefix(LIGHT_PREFIX) in ctl.lights
     else:
         valid = command in list(Command)

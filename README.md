@@ -96,6 +96,9 @@ Vorgabe, solange nichts anderes eingestellt ist:
 | Lang gedrückt | Nichts, frei belegbar |
 
 Ändern: Seite **Lichtsteuerung** → Raum öffnen → **Einstellungen** → **Tasten belegen**, dann die Taste drücken.
+Mit **Eigene Einstellung** legst du selbst fest, was die Taste tut: Helligkeit, Weißton oder Farbe, welche Lichter,
+ob die Automatik dabei ausgeht, und was der nächste Druck macht. Beispiel: erster Druck 100 % Kaltweiß und Automatik aus,
+zweiter Druck Automatik wieder an.
 Jede Taste kann auch eine einzelne Lampe schalten. Gehört ein Schalter zu mehreren Räumen,
 wird er in jedem Raum getrennt belegt. Nicht gewünschte Tasten dort auf „Nichts“ stellen.
 

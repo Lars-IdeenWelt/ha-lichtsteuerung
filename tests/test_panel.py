@@ -7,6 +7,8 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import async_fire_mqtt_message
 
+from custom_components.lichtsteuerung.buttons import Command
+
 from .conftest import LAMP, PIR, STRIP
 
 SEGMENT = {
@@ -208,6 +210,15 @@ async def test_four_button_switch(room, mqtt_mock, ws):
     assert (await assign("2_single", f"light:{STRIP}"))["success"]
     assert not (await assign("2_single", "light:light.fremd"))["success"]
     assert not (await assign("2_single", "quatsch"))["success"]
+    preset = {"light": "on", "brightness": 35, "pause": True, "again": "auto"}
+    assert not (await assign("5_single", {**preset, "brightness": 0}))["success"]
+    assert (await assign("5_single", preset))["success"]
+    await press("5_single")
+    assert room.pct() == 35 and not entry.runtime_data.enabled
+    await press("5_single")
+    assert entry.runtime_data.enabled and room.pct() == 100
+    entry.runtime_data.handle_command(Command.OFF)
+    await hass.async_block_till_done()
     await press("4_hold")
     assert room.on(LAMP) and room.on(STRIP)
     await press("2_single")

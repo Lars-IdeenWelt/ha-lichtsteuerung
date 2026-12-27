@@ -324,6 +324,82 @@ async def test_warning_level_is_not_remembered(room):
     assert room.pct() == 100
 
 
+PRESET = {
+    "light": "on",
+    "brightness": 100,
+    "kelvin": 6000,
+    "pause": True,
+    "again": "auto",
+}
+
+
+async def test_preset_button_pauses_automatic(room):
+    """Erster Druck: kaltweiß und Automatik aus. Zweiter Druck: Automatik an."""
+    await room.setup([("Nacht", {"time": "00:00:00", "brightness": 10})])
+    ctl = room.entry.runtime_data
+    switch = next(
+        s.entity_id
+        for s in room.hass.states.async_all("switch")
+        if "flur" in s.entity_id
+    )
+
+    async def press(key="taste 1", **data):
+        ctl._press_preset(key, {**PRESET, **data})
+        await room.hass.async_block_till_done()
+        return ctl.enabled
+
+    await room.set(PIR, "on")
+    assert room.pct() == 10
+    room.calls.clear()
+    assert await press() is False
+    assert room.pct() == 100 and room.calls[0][1]["color_temp_kelvin"] == 6000
+    assert room.hass.states.get(switch).state == "off"
+    await room.set(PIR, "off")
+    await room.wait(3 * 3600)
+    assert room.on()  # Bleibt an, bis wieder gedrückt wird
+    assert await press() is True
+    assert room.pct() == 10 and room.status == "auto"
+    assert room.hass.states.get(switch).state == "on"
+    await room.wait(121)
+    await room.wait(16)
+    assert not room.on()
+    await room.set(PIR, "on")
+    assert room.on()
+
+    # Eine andere Taste wechselt die Einstellung, statt sie zurückzunehmen
+    assert await press() is False
+    assert await press("taste 2", brightness=50, again="off") is False
+    assert room.pct() == 50
+    assert await press("taste 2", again="off") is True
+    assert not room.on() and room.status == "manual_off"
+
+    # In der App ausgeschaltet: der Druck stellt erst einmal das Licht ein
+    ctl.set_enabled(False)
+    assert await press() is False and room.pct() == 100
+    # Doppelklick "Zurück zur Automatik" beendet die Pause ebenfalls
+    ctl.handle_command(Command.RESUME)
+    assert ctl.enabled
+
+
+async def test_preset_without_pause_and_after_restart(room):
+    await room.setup(lights=(LAMP,))
+    ctl = room.entry.runtime_data
+    preset = {**PRESET, "pause": False, "brightness": 40}
+    ctl._press_preset("t 1", preset)
+    await room.hass.async_block_till_done()
+    assert ctl.enabled and room.pct() == 40 and room.status == "manual_on"
+    ctl._press_preset("t 1", preset)
+    await room.hass.async_block_till_done()
+    assert room.status == "auto"
+    # Nur die Automatik umschalten
+    keep = {**PRESET, "light": "keep"}
+    ctl._press_preset("t 2", keep)
+    assert not ctl.enabled and room.on()
+    ctl._presets.clear()  # Wie nach einem Neustart
+    ctl._press_preset("t 2", keep)
+    assert ctl.enabled
+
+
 async def test_automatic_switch_and_number(room):
     await room.setup()
     switch = next(
