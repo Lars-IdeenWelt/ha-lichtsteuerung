@@ -19,12 +19,26 @@ async def test_motion_delay_dim_off(room):
     await room.wait(600)
     assert room.on()
     await room.set(PIR, "off")
-    await room.wait(119)
+    await room.wait(104)
     assert room.status == "auto"
     await room.wait(2)
     assert room.status == "dim" and room.pct() == 33
     await room.wait(16)
     assert not room.on() and room.status == "off"
+
+
+async def test_delay_in_seconds(room):
+    """10 Sekunden heißt 10 Sekunden, das Abdimmen zählt mit."""
+    await room.setup()
+    room.entry.runtime_data.delay_minutes = 10 / 60
+    await room.set(PIR, "on")
+    await room.set(PIR, "off")
+    await room.wait(6)
+    assert room.status == "auto"
+    await room.wait(1)
+    assert room.status == "dim"
+    await room.wait(4)
+    assert not room.on()
 
 
 async def test_motion_while_dimming_restores(room):

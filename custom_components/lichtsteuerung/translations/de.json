@@ -147,7 +147,7 @@
             "time": "Gilt nur bei Beginn zur festen Uhrzeit.",
             "offset": "Gilt nur bei Sonnenauf- und -untergang. Negativ = früher.",
             "lights": "Leer = alle Lichter des Raums.",
-            "delay": "Leer = Nachlaufzeit des Raums.",
+            "delay": "Leer = Nachlaufzeit des Raums. 0,5 = 30 Sekunden.",
             "color": "Leer = kein Farbton. Mit Farbe wird die Farbtemperatur nicht benutzt.",
             "end_time": "Liegt sie vor dem Beginn, endet der Eintrag am nächsten Tag.",
             "end_offset": "Gilt nur bei Sonnenauf- und -untergang. Negativ = früher."
@@ -176,7 +176,7 @@
             "time": "Gilt nur bei Beginn zur festen Uhrzeit.",
             "offset": "Gilt nur bei Sonnenauf- und -untergang. Negativ = früher.",
             "lights": "Leer = alle Lichter des Raums.",
-            "delay": "Leer = Nachlaufzeit des Raums.",
+            "delay": "Leer = Nachlaufzeit des Raums. 0,5 = 30 Sekunden.",
             "color": "Leer = kein Farbton. Mit Farbe wird die Farbtemperatur nicht benutzt.",
             "end_time": "Liegt sie vor dem Beginn, endet der Eintrag am nächsten Tag.",
             "end_offset": "Gilt nur bei Sonnenauf- und -untergang. Negativ = früher."

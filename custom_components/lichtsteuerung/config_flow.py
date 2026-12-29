@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import voluptuous as vol
 from homeassistant.config_entries import (
@@ -55,6 +55,7 @@ from .const import (
     CONF_Z2M_TOPIC,
     DEFAULTS,
     DOMAIN,
+    MIN_DELAY_MINUTES,
     MOTION_CLASSES,
     START_TYPES,
     SUBENTRY_SEGMENT,
@@ -69,7 +70,9 @@ def _entities(*filters: dict[str, Any], multiple: bool = True) -> sel.EntitySele
     )
 
 
-def _number(low: float, high: float, unit: str | None, step: float = 1):
+def _number(
+    low: float, high: float, unit: str | None, step: float | Literal["any"] = 1
+):
     config = sel.NumberSelectorConfig(
         min=low, max=high, step=step, mode=sel.NumberSelectorMode.BOX
     )
@@ -379,7 +382,7 @@ class SegmentFlow(ConfigSubentryFlow):
                 vol.Optional(CONF_LIGHTS): sel.EntitySelector(
                     sel.EntitySelectorConfig(include_entities=lights, multiple=True)
                 ),
-                vol.Optional(CONF_DELAY): _number(0.5, 120, "min", 0.5),
+                vol.Optional(CONF_DELAY): _number(MIN_DELAY_MINUTES, 120, "min", "any"),
             }
         )
 

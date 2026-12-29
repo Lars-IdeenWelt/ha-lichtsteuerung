@@ -57,6 +57,8 @@ DEFAULTS = {
     CONF_OUTSIDE: "motion",
 }
 DEFAULT_DELAY_MINUTES = 2.0
+# Kürzeste Nachlaufzeit, 5 Sekunden
+MIN_DELAY_MINUTES = 5 / 60
 DEFAULT_LUX = 30.0
 
 # Ohne Helligkeitssensor gilt es unter diesem Sonnenstand (Grad) als dunkel.

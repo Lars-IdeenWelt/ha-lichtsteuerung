@@ -44,6 +44,7 @@ from .const import (
     CONF_SWAP_WHITE,
     CONF_TIME,
     DOMAIN,
+    MIN_DELAY_MINUTES,
     SIGNAL_UPDATED,
     START_TYPES,
     SUBENTRY_SEGMENT,
@@ -52,6 +53,8 @@ from .const import (
 )
 from .controller import RoomController
 from .schedule import moment
+
+_DELAY_RANGE = vol.Range(MIN_DELAY_MINUTES, 120)
 
 
 def _time(value: Any) -> str:
@@ -74,7 +77,7 @@ SEGMENT_SCHEMA = vol.Schema(
             [vol.All(vol.Coerce(int), vol.Range(0, 255))], vol.Length(3, 3)
         ),
         vol.Optional(CONF_LIGHTS): [cv.entity_id],
-        vol.Optional(CONF_DELAY): vol.All(vol.Coerce(float), vol.Range(0.5, 120)),
+        vol.Optional(CONF_DELAY): vol.All(vol.Coerce(float), _DELAY_RANGE),
     }
 )
 # Eigene Einstellung einer Taste
@@ -293,7 +296,7 @@ def ws_command(hass, connection, msg) -> None:
         vol.Required("type"): f"{DOMAIN}/settings",
         vol.Required("entry_id"): str,
         vol.Optional("enabled"): bool,
-        vol.Optional("delay"): vol.All(vol.Coerce(float), vol.Range(0.5, 120)),
+        vol.Optional("delay"): vol.All(vol.Coerce(float), _DELAY_RANGE),
         vol.Optional("lux_threshold"): vol.All(vol.Coerce(float), vol.Range(1, 5000)),
     }
 )

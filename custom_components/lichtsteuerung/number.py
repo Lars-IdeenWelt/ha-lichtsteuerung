@@ -3,6 +3,7 @@
 from homeassistant.components.number import NumberMode, RestoreNumber
 from homeassistant.const import LIGHT_LUX, EntityCategory, UnitOfTime
 
+from .const import MIN_DELAY_MINUTES
 from .entity import RoomEntity
 
 
@@ -48,9 +49,9 @@ class DelayNumber(_RoomNumber):
 
     _field = "delay_minutes"
     _attr_icon = "mdi:timer-outline"
-    _attr_native_min_value = 0.5
+    _attr_native_min_value = MIN_DELAY_MINUTES
     _attr_native_max_value = 120
-    _attr_native_step = 0.5
+    _attr_native_step = 0.01
     _attr_native_unit_of_measurement = UnitOfTime.MINUTES
 
 

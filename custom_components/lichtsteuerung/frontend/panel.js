@@ -231,7 +231,8 @@ header h1 { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-
 .sws button { width:40px; height:40px; padding:0; border:2px solid color-mix(in srgb, var(--primary-text-color) 25%, transparent); border-radius:50%; background:var(--c); }
 .facts { display:grid; gap:6px; } .facts div { display:flex; align-items:center; gap:8px; }
 .set { display:flex; align-items:center; gap:4px; min-height:52px; } .set + .set { border-top:1px solid var(--line); }
-.set span:first-child { flex:1; } .set output { min-width:76px; text-align:center; font-variant-numeric:tabular-nums; }
+.set span:first-child { flex:1; } .two { display:grid; grid-template-columns:1fr 1fr; gap:8px; } .two select { max-width:none; }
+.set .val { min-width:84px; padding:0 8px; } .set output { min-width:84px; text-align:center; font-variant-numeric:tabular-nums; }
 .go { display:flex; align-items:center; gap:14px; width:100%; min-height:56px; padding:8px 0; border:0; background:none; text-align:left; }
 .go + .go { border-top:1px solid var(--line); } .go small { display:block; color:var(--soft); font-size:13px; }
 
@@ -282,6 +283,21 @@ details ul { margin:4px 0 0; padding-left:20px; color:var(--soft); columns:2; }
 @media (max-width:600px) { header .txt { display:none; } details ul { columns:1; } .tabs button { flex:1; padding:0 6px; } }
 @media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
 `;
+
+// Zeiten bis zum Ausschalten sind in Minuten gespeichert, gewählt wird in Sekunden oder Minuten
+const inSeconds = (minutes) => Math.round(minutes * 60) < 60 || Math.round(minutes * 60) % 30 !== 0;
+const delayText = (minutes) => (inSeconds(minutes) ? `${num(Math.round(minutes * 60))} s` : `${num(minutes)} min`);
+const DELAY_ERROR = "Bitte eine Zeit zwischen 5 Sekunden und 120 Minuten eingeben.";
+const delayFields = (minutes) => {
+  const seconds = inSeconds(minutes);
+  return `<div class="two"><input type="number" name="delay" min="0" step="any" inputmode="decimal" value="${seconds ? Math.round(minutes * 60) : minutes}" aria-label="Zeit bis zum Ausschalten">
+    <select name="delay_unit" aria-label="Einheit"><option value="s" ${seconds ? "selected" : ""}>Sekunden</option><option value="min" ${seconds ? "" : "selected"}>Minuten</option></select></div>`;
+};
+const readDelay = (form) => {
+  const f = form.elements;
+  const seconds = Math.round(Number(f.delay.value) * (f.delay_unit.value === "s" ? 1 : 60));
+  return seconds >= 5 && seconds <= 7200 ? seconds / 60 : null;
+};
 
 // Helligkeit und Farbe in Zeitplan und Tastenbelegung
 const lightFields = (s, tones, hs) => `
@@ -928,7 +944,7 @@ class LichtsteuerungPanel extends HTMLElement {
   _settingsPane(room) {
     const step = (label, key, value, unit) =>
       `<div class="set"><span>${label}</span><button class="btn" data-key="${key}-" data-step="${key}" data-dir="-1" aria-label="${label} verringern">−</button>
-        <output>${num(value)} ${unit}</output><button class="btn" data-key="${key}+" data-step="${key}" data-dir="1" aria-label="${label} erhöhen">+</button></div>`;
+        ${key === "delay" ? `<button class="btn val" data-key="delay" data-act="delay" aria-label="${label}, ${delayText(value)}, ändern">${delayText(value)}</button>` : `<output>${num(value)} ${unit}</output>`}<button class="btn" data-key="${key}+" data-step="${key}" data-dir="1" aria-label="${label} erhöhen">+</button></div>`;
     const go = (act, icon, title, text) =>
       `<button class="go" data-key="${act}" data-act="${act}"><ha-icon icon="${icon}"></ha-icon><span class="grow">${title}<small>${text}</small></span><ha-icon class="soft" icon="mdi:chevron-right"></ha-icon></button>`;
     const steps = [
@@ -1030,6 +1046,7 @@ class LichtsteuerungPanel extends HTMLElement {
     else if (act === "keep") this._keep(room);
     else if (act === "add") this._edit(room, null);
     else if (act === "copy") this._copy(room);
+    else if (act === "delay") this._delay(room);
     else if (act === "buttons") this._buttons(room);
     else if (act === "devices") this._devices(room);
     else if (act === "pick") this._pick(room);
@@ -1041,14 +1058,36 @@ class LichtsteuerungPanel extends HTMLElement {
     const value = room[key];
     const low = dir < 0;
     let size;
-    if (key === "delay") size = value < 5 || (low && value === 5) ? 0.5 : value < 15 || (low && value === 15) ? 1 : 5;
-    else size = value < 20 || (low && value === 20) ? 1 : value < 100 || (low && value === 100) ? 5 : 25;
-    const [min, max] = key === "delay" ? [0.5, 120] : [1, 5000];
-    const next = Math.min(max, Math.max(min, value + dir * size));
+    if (key === "delay") {
+      // In Sekunden rechnen, unter einer Minute in feinen Schritten
+      const now = Math.round(value * 60);
+      const below = (limit) => now < limit || (low && now === limit);
+      const by = below(60) ? 5 : below(300) ? 30 : below(900) ? 60 : 300;
+      const next = Math.min(7200, Math.max(5, now + dir * by));
+      if (next !== now) this._send("settings", { entry_id: room.entry_id, delay: next / 60 });
+      return;
+    }
+    size = value < 20 || (low && value === 20) ? 1 : value < 100 || (low && value === 100) ? 5 : 25;
+    const next = Math.min(5000, Math.max(1, value + dir * size));
     if (next !== value) this._send("settings", { entry_id: room.entry_id, [key]: next });
   }
 
   // ------------------------------------------------------------ Dialoge
+
+  _delay(room) {
+    const form = this._show(
+      `<h2>Licht aus nach letzter Bewegung</h2>
+      ${delayFields(room.delay)}
+      <p class="soft" style="margin:0">Die Zeit beginnt, wenn der Melder keine Bewegung mehr meldet. Viele Melder warten damit selbst noch etwas.</p>
+      <div class="err" role="alert"></div>
+      <div class="foot"><span class="grow"></span><button type="button" class="btn" data-close>Abbrechen</button><button class="btn main">Speichern</button></div>`,
+      async () => {
+        const delay = readDelay(form);
+        form.querySelector(".err").textContent = delay ? "" : DELAY_ERROR;
+        if (delay && (await this._send("settings", { entry_id: room.entry_id, delay }))) this._dialog.close();
+      }
+    );
+  }
 
   _show(html, onSubmit) {
     this._surfaces();
@@ -1119,8 +1158,8 @@ class LichtsteuerungPanel extends HTMLElement {
         <label><div class="lab">Name</div><input type="text" name="name" maxlength="50" value="${esc(s.name)}"></label>
         <fieldset data-light ${room.lights.length < 2 ? "hidden" : ""}><legend>Nur diese Lichter</legend>
           ${room.lights.map((l) => `<label class="opt"><input type="checkbox" name="lights" value="${esc(l)}" ${picked.includes(l) ? "checked" : ""}>${esc(this._short(l, room))}</label>`).join("")}</fieldset>
-        <div ${room.delay === null ? "hidden" : ""}><label class="opt"><input type="checkbox" name="use_delay" ${s.delay ? "checked" : ""}>Eigene Zeit bis zum Ausschalten, in Minuten</label>
-          <input type="number" name="delay" min="0.5" max="120" step="0.5" value="${s.delay || room.delay || 2}" aria-label="Minuten bis zum Ausschalten"></div></div></details>
+        <div ${room.delay === null ? "hidden" : ""}><label class="opt"><input type="checkbox" name="use_delay" ${s.delay ? "checked" : ""}>Eigene Zeit bis zum Ausschalten</label>
+          <div data-delay>${delayFields(s.delay || room.delay || 2)}</div></div></div></details>
       <p class="sum" aria-live="polite"></p>
       <div class="err" role="alert"></div>
       <div class="foot">${segment ? `<button type="button" class="btn danger" data-del>Löschen</button>` : ""}<span class="grow"></span>
@@ -1134,13 +1173,13 @@ class LichtsteuerungPanel extends HTMLElement {
             ? "Bitte eine Uhrzeit eingeben."
             : f.mode.value !== "off" && !lights.length
               ? "Bitte mindestens ein Licht wählen."
-              : f.use_delay.checked && (!f.delay.value || !f.delay.validity.valid)
-                ? "Die Zeit bis zum Ausschalten muss zwischen 0,5 und 120 Minuten liegen, in halben Schritten."
+              : f.use_delay.checked && !readDelay(form)
+                ? DELAY_ERROR
                 : "";
         form.querySelector(".err").textContent = error;
         if (error) return;
         const data = read();
-        if (f.use_delay.checked) data.delay = Number(f.delay.value);
+        if (f.use_delay.checked) data.delay = readDelay(form);
         if (lights.length && lights.length < room.lights.length) data.lights = lights;
         const msg = { entry_id: room.entry_id, name: f.name.value.trim() || partOfDay(data), data };
         if (segment) msg.segment_id = segment.segment_id;
@@ -1173,7 +1212,7 @@ class LichtsteuerungPanel extends HTMLElement {
       }
       form.querySelectorAll("[data-light]").forEach((b) => (b.hidden = f.mode.value === "off" || (b.matches("fieldset") && room.lights.length < 2)));
       syncLight(form, tone);
-      f.delay.hidden = !f.use_delay.checked;
+      form.querySelector("[data-delay]").hidden = !f.use_delay.checked;
       const data = read();
       f.name.placeholder = partOfDay(data);
       form.querySelector(".sum").innerHTML = `<b>${esc(daysText(data.days))}, ${esc(spanText(data))}</b><br>${esc(lightText(data))}`;

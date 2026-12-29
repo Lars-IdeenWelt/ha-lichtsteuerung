@@ -333,6 +333,15 @@ class RoomController:
             return self.segment.delay * 60
         return self.delay_minutes * 60
 
+    @property
+    def _warning(self) -> float:
+        """Dauer der Vorwarnung, sie zählt zur Nachlaufzeit."""
+        return min(self._warn, self._delay / 3)
+
+    @property
+    def _can_dim(self) -> bool:
+        return any((self._brightness(light) or 0) > 2 for light in self.lights)
+
     # ------------------------------------------------------------- Zustände
 
     @callback
@@ -423,9 +432,12 @@ class RoomController:
         steady = self._segment_mode is SegmentMode.ON
         if self.enabled and not self._presence:
             if self.mode is RoomMode.DIM:
-                want = ("dim", self._warn)
+                want = ("dim", self._warning)
             elif self.mode is RoomMode.AUTO and not steady:
-                want = ("delay", self._delay if self.has_sensors else 0)
+                wait = self._delay if self.has_sensors else 0
+                if wait and self._can_dim:
+                    wait -= self._warning
+                want = ("delay", wait)
             elif self.mode is RoomMode.MANUAL_ON and self.has_sensors:
                 if self._segment_mode is SegmentMode.HOLD:
                     want = ("manual_on", self._delay)

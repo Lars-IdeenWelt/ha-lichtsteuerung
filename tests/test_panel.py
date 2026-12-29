@@ -66,6 +66,8 @@ async def test_subscribe_and_commands(room, ws):
     assert (await ws("settings", entry_id=entry_id, delay=7))["success"]
     assert room.hass.states.get("number.licht_flur_nachlaufzeit").state == "7.0"
     assert not (await ws("settings", entry_id=entry_id, delay=0))["success"]
+    assert (await ws("settings", entry_id=entry_id, delay=5 / 60))["success"]
+    assert room.entry.runtime_data.delay_minutes * 60 == 5
     assert not (await ws("command", entry_id="weg", command="on"))["success"]
 
 
