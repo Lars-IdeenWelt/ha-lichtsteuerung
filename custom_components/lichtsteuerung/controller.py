@@ -71,6 +71,8 @@ from .const import (
     DEFAULTS,
     DOMAIN,
     GRACE_SECONDS,
+    LATE_SECONDS,
+    OFF_RETRIES,
     SIGNAL_UPDATED,
     SUBENTRY_SEGMENT,
     RoomMode,
@@ -155,6 +157,9 @@ class RoomController:
         # Letzter bekannter bzw. befohlener Zustand; None = noch nie gemeldet
         self._expected: dict[str, bool | None] = {}
         self._pending: set[str] = set()
+        # Noch nicht bestätigte Befehle je Lampe: an/aus, Helligkeit, Zeitpunkt
+        self._sent: dict[str, list[tuple[bool, int | None, datetime]]] = {}
+        self._retries = 0
 
     # ---------------------------------------------------------------- Aufbau
 
@@ -539,7 +544,8 @@ class RoomController:
                 self._confirm_timer = None
 
         if self.mode is RoomMode.DIM and self._presence:
-            self._apply_segment()
+            # Wieder so hell wie vor der Vorwarnung
+            self._switch_on([x for x in self.lights if self._expected.get(x)])
             self._set_mode(RoomMode.AUTO)
         self._sync_timer()
         self._evaluate()
@@ -717,11 +723,24 @@ class RoomController:
                 self._adopt_lit()
             return
 
+        # Eigene Befehle tragen nie eine Benutzer-ID
+        by_user = new.context.user_id is not None
+        report = None
+        if not by_user and not returned:
+            report = self._confirms(light, old, new)
+        if report is not None:
+            # Eigener Befehl, auch wenn die Lampe sich erst spät meldet
+            latest_on, is_latest = report
+            self._expected[light] = latest_on
+            if is_on == latest_on:
+                self._pending.discard(light)
+                if is_on and is_latest:
+                    self._remember(light)
+            return
+
         if is_on and expected:
             self._remember(light)
 
-        # Eigene Befehle tragen nie eine Benutzer-ID
-        by_user = new.context.user_id is not None
         if is_on == expected:
             self._pending.discard(light)
             if returned or not is_on:
@@ -729,7 +748,9 @@ class RoomController:
             jumped = self._brightness_jumped(old, new) and not self._grace_timer
             touched = by_user and old.attributes != new.attributes
             if jumped or touched:
-                self._set_mode(RoomMode.MANUAL_ON)
+                # Nur heller, dunkler oder andere Farbe: die Automatik läuft weiter
+                automatic = self.enabled and self.mode in (RoomMode.AUTO, RoomMode.DIM)
+                self._set_mode(RoomMode.AUTO if automatic else RoomMode.MANUAL_ON)
             return
 
         if self._grace_timer and not by_user:
@@ -741,6 +762,37 @@ class RoomController:
                 self._set_mode(RoomMode.OFF)
             return
         self._manual_change()
+
+    @callback
+    def _confirms(self, light: str, old: State, new: State) -> tuple[bool, bool] | None:
+        """Ob die Meldung zu einem eigenen, noch offenen Befehl passt.
+
+        Liefert, ob die Lampe zuletzt an sein sollte und ob es die Antwort
+        auf den neuesten Befehl ist.
+        """
+        limit = dt_util.utcnow() - timedelta(seconds=LATE_SECONDS + self._transition)
+        sent = [item for item in self._sent.get(light, []) if item[2] > limit]
+        self._sent[light] = sent
+        is_on = new.state == STATE_ON
+        level = new.attributes.get(ATTR_BRIGHTNESS)
+        before = old.attributes.get(ATTR_BRIGHTNESS) if old.state == STATE_ON else 0
+        for index in range(len(sent) - 1, -1, -1):
+            on, percent, _ = sent[index]
+            if on != is_on:
+                continue
+            reached = not on or percent is None or level is None
+            if not reached:
+                target = percent * 2.55
+                reached = abs(level - target) <= 15
+                # Manche Lampen melden beim Überblenden Zwischenstufen
+                low, high = sorted((before or 0, target))
+                if not reached and not low <= level <= high:
+                    continue
+            latest = sent[-1][0], index == len(sent) - 1
+            # Was davor befohlen wurde, ist damit überholt
+            self._sent[light] = sent[index + 1 :] if reached else sent[index:]
+            return latest
+        return None
 
     @callback
     def _manual_change(self) -> None:
@@ -785,6 +837,10 @@ class RoomController:
         if retry:
             _LOGGER.debug("%s: nochmal aus: %s", self.entry.title, retry)
             self._call("turn_off", retry, {})
+            self._retries += 1
+            if self._retries < OFF_RETRIES:
+                self._pending.update(retry)
+                self._start_grace(self._transition)
         if manual:
             self._manual_change()
 
@@ -872,8 +928,13 @@ class RoomController:
 
     @callback
     def _command(self, lights: list[str], on: bool, data: dict[str, Any]) -> None:
+        self._retries = 0
+        now = dt_util.utcnow()
         for light in lights:
             self._expected[light] = on
+            self._sent.setdefault(light, []).append(
+                (on, data.get(ATTR_BRIGHTNESS_PCT), now)
+            )
             if self._is_on(light) == on:
                 self._pending.discard(light)
             else:

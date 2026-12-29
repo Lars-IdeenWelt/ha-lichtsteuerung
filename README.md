@@ -105,6 +105,7 @@ wird er in jedem Raum getrennt belegt. Nicht gewünschte Tasten dort auf „Nich
 Unterstützt werden Taster aus Zigbee2MQTT (Basis-Topic einstellbar) und Geräte mit
 `event`-Entität, z. B. Matter.
 Wer direkt an der Lampe, in der App oder per Sprache schaltet, wird ebenfalls erkannt.
+Wer nur Helligkeit oder Farbe ändert, während die Automatik das Licht eingeschaltet hat, unterbricht sie nicht.
 
 Fehlersuche: auf der Seite der Integration „Debug-Protokollierung aktivieren“. Dann steht
 jeder erkannte Tastendruck im Protokoll.

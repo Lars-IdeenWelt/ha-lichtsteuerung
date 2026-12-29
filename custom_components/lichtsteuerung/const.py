@@ -65,6 +65,10 @@ DEFAULT_LUX = 30.0
 DARK_ELEVATION = 3.0
 # So lange nach eigenen Befehlen gelten Rückmeldungen der Lampen als unsere.
 GRACE_SECONDS = 5.0
+# So lange kann eine träge Lampe einen eigenen Befehl noch bestätigen.
+LATE_SECONDS = 30.0
+# So oft wird ein verlorener Aus-Befehl wiederholt.
+OFF_RETRIES = 5
 
 
 class SegmentMode(StrEnum):

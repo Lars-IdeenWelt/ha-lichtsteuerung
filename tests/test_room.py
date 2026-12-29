@@ -115,18 +115,63 @@ async def test_app_change_in_grace_is_manual(room):
     assert room.status == "manual_off"
 
 
-async def test_manual_dim_stops_automation(room):
+async def test_changing_brightness_keeps_automation(room):
+    """Heller oder dunkler stellen verhindert das Ausschalten nicht."""
     await room.setup(lights=(LAMP,))
     await room.set(PIR, "on")
     await room.wait(10)
-    room.lamp(LAMP, "on", 100)
+    room.lamp(LAMP, "on", 100, user="ich")
+    await room.hass.async_block_till_done()
+    assert room.status == "auto"
+    await room.set(PIR, "off")
+    await room.wait(106)
+    assert room.status == "dim"
+    await room.set(PIR, "on")
+    assert room.pct() == 39  # So hell wie selbst eingestellt
+    await room.set(PIR, "off")
+    await room.wait(106)
+    await room.wait(16)
+    assert not room.on()
+
+
+async def test_reload_keeps_automation(room):
+    """Einstellungen speichern bei brennendem Licht hält es nicht fest."""
+    await room.setup(lights=(LAMP,))
+    await room.set(PIR, "on")
+    room.hass.config_entries.async_update_entry(
+        room.entry, options={**room.entry.options, "outside": "motion"}
+    )
+    await room.hass.async_block_till_done()
+    assert room.status == "auto"
+
+
+async def test_off_is_repeated_until_it_works(room):
+    await room.setup(lights=(LAMP,), warn_seconds=0)
+    await room.set(PIR, "on")
+    await room.wait(31)
+    await room.set(PIR, "off")
+    room.dead.add(LAMP)
+    await room.wait(121)
+    for _ in range(3):
+        await room.wait(6)
+    assert room.on()
+    room.dead.clear()
+    await room.wait(6)
+    assert not room.on() and room.status == "off"
+
+
+async def test_real_switch_after_confirmed_command(room):
+    """Bestätigte Befehle verdecken keine echte Handbedienung."""
+    await room.setup(lights=(LAMP,), warn_seconds=0)
+    room.entry.runtime_data.delay_minutes = 10 / 60
+    await room.set(PIR, "on")
+    await room.set(PIR, "off")
+    await room.wait(11)
+    await room.wait(6)
+    assert room.status == "off"
+    room.lamp(LAMP, "on")
     await room.hass.async_block_till_done()
     assert room.status == "manual_on"
-    await room.set(PIR, "off")
-    await room.wait(3600)
-    assert room.on()
-    await room.wait(3601)
-    assert not room.on()
 
 
 async def test_lux_and_sun(room):
